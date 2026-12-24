@@ -83,7 +83,9 @@ jobs:
       - name: Read from a Komga and a Kavita
         run: |
           tests/servers/start.py "$RUNNER_TEMP/comics"
-          HEARTH_READER_SERVERS="localhost:25600 localhost:5000" cargo test --locked --test servers -- --ignored
+          HEARTH_READER_SERVERS="localhost:25600 localhost:5000" \
+            HEARTH_READER_CATALOGUES="localhost:25600/opds/v1.2/catalog" \
+            cargo test --locked --test servers -- --ignored --test-threads=1
       - run: cargo build --locked
       - name: The window opens
         env:

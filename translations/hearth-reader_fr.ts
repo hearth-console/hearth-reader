@@ -75,7 +75,7 @@
     <message>
         <source>%1%</source>
         <extracomment>How much of a book is downloaded.</extracomment>
-        <translation>%1 %</translation>
+        <translation>%1&#xa0;%</translation>
     </message>
 </context>
 <context>
@@ -108,13 +108,21 @@
         <source>Nothing matches.</source>
         <translation>Rien ne correspond.</translation>
     </message>
+    <message>
+        <source>There is nothing to read here yet.</source>
+        <translation>Il n’y a encore rien à lire ici.</translation>
+    </message>
 </context>
 <context>
     <name>HomeTop</name>
     <message>
         <source>USB drive</source>
-        <extracomment>All the comics of a drive plugged into the console.</extracomment>
+        <extracomment>All the comics of a drive that is plugged in.</extracomment>
         <translation>Clé USB</translation>
+    </message>
+    <message>
+        <source>Quit</source>
+        <translation>Quitter</translation>
     </message>
 </context>
 <context>
@@ -140,12 +148,12 @@
     <message>
         <source>Downloaded</source>
         <extracomment>Comics of a server that can be read without it.</extracomment>
-        <translation>Téléchargés</translation>
+        <translation>Téléchargées</translation>
     </message>
     <message>
         <source>Recently added: %1</source>
         <extracomment>The last comics of a library of the server. %1 is its name.</extracomment>
-        <translation>Ajoutés récemment&#xa0;: %1</translation>
+        <translation>Ajoutées récemment&#xa0;: %1</translation>
     </message>
 </context>
 <context>
@@ -253,9 +261,6 @@
     </message>
     <message>
         <source>Close</source>
-        <extracomment>Copies a book from its server.
-----------
-After the download of a book failed.</extracomment>
         <translation>Fermer</translation>
     </message>
     <message>
@@ -280,6 +285,7 @@ After the download of a book failed.</extracomment>
     </message>
     <message>
         <source>Download</source>
+        <extracomment>Copies a book from its server.</extracomment>
         <translation>Télécharger</translation>
     </message>
     <message>
@@ -289,10 +295,6 @@ After the download of a book failed.</extracomment>
     <message>
         <source>Cancel the download</source>
         <translation>Annuler le téléchargement</translation>
-    </message>
-    <message>
-        <source>Download again</source>
-        <translation>Télécharger à nouveau</translation>
     </message>
     <message numerus="yes">
         <source>Remove the download of %n book(s)?</source>
@@ -321,6 +323,16 @@ After the download of a book failed.</extracomment>
     <message>
         <source>The comic server isn&apos;t answering.</source>
         <translation>Le serveur de BD ne répond pas.</translation>
+    </message>
+    <message>
+        <source>Try again</source>
+        <extracomment>After the download of a book failed.</extracomment>
+        <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>Remove the download of “%1”?</source>
+        <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
+        <translation>Supprimer le téléchargement de «&#xa0;%1&#xa0;»&#xa0;?</translation>
     </message>
 </context>
 <context>

@@ -369,8 +369,10 @@ fn a_series_of_a_server_is_copied_to_this_device() -> TestResult {
 
     // Another could not be copied: it is tried again, or removed.
     let mut copied = Copied::default();
+    copied.states.insert(keys(&[2])[0].clone(), Copy::Whole);
     copied.states.insert(keys(&[3])[0].clone(), Copy::Failed);
     state.learn(News::Copies(SERVER, copied));
+    assert_eq!(state.copies(), Copies::Missing);
     state.choose_long(2);
     state.choose(0, 3);
     let copy = Order::Copy(details.clone(), keys(&[3]));
@@ -508,6 +510,7 @@ fn a_category_is_open_from_the_top() -> TestResult {
     state.take_orders();
     state.choose(0, 1);
     let part = Order::Part {
+        request: state.request,
         shelf: DRIVES,
         category: None,
         part: 0,
@@ -580,32 +583,25 @@ fn the_focus_stays_on_its_row_when_others_come() -> TestResult {
     state.take_orders();
     press(&mut state, &[Button::Confirm]);
     assert_eq!(state.page(), Page::Grid);
-    let part = |part| Order::Part {
+    let part = |request, part| Order::Part {
+        request,
         shelf: SERVER,
         category: Some(library("Comics")),
         part,
     };
-    assert_eq!(state.take_orders(), [part(0)]);
-    state.learn(News::Part {
-        shelf: SERVER,
-        category: Some(library("Comics")),
-        part: 0,
-        result: Ok(comics().1),
-    });
-    assert_eq!(state.take_orders(), [part(1)]);
+    let first = state.request;
+    assert_eq!(state.take_orders(), [part(first, 0)]);
+    state.learn(News::Part(first, 0, Ok(comics().1)));
+    assert_eq!(state.take_orders(), [part(first, 1)]);
 
     // Opened again before the answers to the first time.
     press(&mut state, &[Button::Back, Button::Confirm]);
+    let second = state.request;
     state.take_orders();
-    for number in [0, 0, 1] {
-        state.learn(News::Part {
-            shelf: SERVER,
-            category: Some(library("Comics")),
-            part: number,
-            result: Ok(comics().1),
-        });
+    for (request, number) in [(first, 1), (second, 0), (second, 1)] {
+        state.learn(News::Part(request, number, Ok(comics().1)));
     }
-    assert_eq!(state.take_orders(), [part(1), part(2)]);
+    assert_eq!(state.take_orders(), [part(second, 1), part(second, 2)]);
     assert_eq!(state.grid().map(|grid| grid.series.len()), Some(2));
     Ok(())
 }
@@ -694,6 +690,65 @@ fn a_series_that_is_not_told_about_is_asked_once() -> TestResult {
     state.take_orders();
     state.rest();
     assert_eq!(state.take_orders(), about);
+    Ok(())
+}
+
+#[test]
+fn a_press_before_the_rows_come_leaves_the_focus_to_them() {
+    let mut state = State::new(None, PREFERENCES);
+    press(&mut state, &[Button::Down, Button::Up, Button::Next]);
+    let rows = HomeRows {
+        started: vec![book(1)],
+        latest: Vec::new(),
+    };
+    bring(&mut state, DRIVES, Ok(rows));
+    assert_eq!(state.home.row, Some(0));
+}
+
+#[test]
+fn the_focus_stays_on_its_series_when_a_drive_comes() {
+    let mut state = State::new(None, PREFERENCES);
+    let part = |titles: &[&str]| Part {
+        series: titles.iter().map(|title| series(DRIVES, title)).collect(),
+        more: false,
+    };
+    let latest = vec![(None, part(&["Blake"]))];
+    let started = Vec::new();
+    bring(&mut state, DRIVES, Ok(HomeRows { started, latest }));
+    state.choose(0, 1);
+    state.learn(News::Part(state.request, 0, Ok(part(&["Blake"]))));
+    let focus = |state: &State| {
+        let grid = state.grid().map(|grid| (grid.series.len(), grid.focus));
+        grid.unwrap_or_default()
+    };
+    assert_eq!(focus(&state), (1, 0));
+
+    // Two drives come one after the other, and the answers in another order.
+    state.learn(News::Drives);
+    let older = state.request;
+    state.learn(News::Drives);
+    let newer = state.request;
+    let all = ["Alone", "Asterix", "Blake"];
+    state.learn(News::Part(newer, 0, Ok(part(&all))));
+    state.learn(News::Part(older, 0, Ok(part(&all[1..]))));
+    assert_eq!(focus(&state), (3, 2));
+}
+
+#[test]
+fn the_genres_are_asked_for_once_a_day() -> TestResult {
+    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
+    let asked = |state: &mut State| {
+        bring(state, SERVER, Ok(HomeRows::default()));
+        let orders = state.take_orders();
+        let is_genres = |order: &Order| matches!(order, Order::Genres(..));
+        orders.iter().any(is_genres).then_some(state.request)
+    };
+    let request = asked(&mut state).ok_or("not asked")?;
+    let gone = server::Error::Failed(ureq::Error::BadUri("cut".to_owned()));
+    state.learn(News::Genres(request, Err(shelf::Error::Server(gone))));
+    let request = asked(&mut state).ok_or("not asked again")?;
+    state.learn(News::Genres(request, Ok(Vec::new())));
+    assert_eq!(asked(&mut state), None);
     Ok(())
 }
 
@@ -828,15 +883,11 @@ fn a_series_that_holds_others_opens_as_a_library() -> TestResult {
         let open = Subject::Category(SERVER, Some(library(inside)));
         assert_eq!(subject(&state), Some(open));
         assert_eq!(state.grids.len(), 1 + usize::from(outside.is_some()));
-        state.learn(News::Part {
-            shelf: SERVER,
-            category: Some(library(inside)),
-            part: 0,
-            result: Ok(Part {
-                series: vec![series(SERVER, "Belgium")],
-                more: false,
-            }),
-        });
+        let part = Part {
+            series: vec![series(SERVER, "Belgium")],
+            more: false,
+        };
+        state.learn(News::Part(state.request, 0, Ok(part)));
     }
     press(&mut state, &[Button::Back]);
     assert_eq!(

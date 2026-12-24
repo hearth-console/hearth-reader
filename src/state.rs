@@ -50,6 +50,7 @@ pub enum Order {
     /// What the home screen tells of a series.
     About(shelf::Key),
     Part {
+        request: Request,
         shelf: ShelfId,
         category: Option<Category>,
         part: usize,
@@ -97,14 +98,10 @@ pub enum News {
     /// A drive came or went.
     Drives,
     Home(Request, ShelfId, shelf::Result<HomeRows>),
-    Genres(Request, Vec<(Category, Part)>),
+    Genres(Request, shelf::Result<Vec<(Category, Part)>>),
     About(shelf::Key, About),
-    Part {
-        shelf: ShelfId,
-        category: Option<Category>,
-        part: usize,
-        result: shelf::Result<Part>,
-    },
+    /// The number of a part, and what it holds.
+    Part(Request, usize, shelf::Result<Part>),
     /// What was found, and what is wrong with a shelf that does not answer.
     Search(String, Vec<Series>, Option<shelf::Error>),
     Details(Request, shelf::Result<Inside>),
@@ -155,6 +152,8 @@ pub enum Subject {
 #[derive(Debug)]
 pub struct Grid {
     pub subject: Subject,
+    /// The last that asked for its parts.
+    request: Request,
     pub series: Vec<Series>,
     /// How many parts of the library are there.
     parts: usize,
@@ -209,9 +208,9 @@ pub enum Dialog {
 /// once there is none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Copies {
-    /// Some were not asked for.
+    /// Some were not asked for, or could not be made.
     Missing,
-    /// All were asked for, and some are not there yet.
+    /// Some are still to come.
     Pending,
     Whole,
 }
@@ -247,6 +246,11 @@ pub enum Setting {
 
 impl Setting {
     pub const ALL: [Self; 2] = [Self::Server, Self::Pairs];
+}
+
+/// Whether it is still to come.
+fn is_awaited(copy: Copy) -> bool {
+    matches!(copy, Copy::Waiting | Copy::Part(..))
 }
 
 /// How many lines [`Button::Previous`] and [`Button::Next`] go over.
@@ -423,12 +427,7 @@ impl State {
                 self.load_drives();
             }
             News::Home(request, shelf, brought) => self.learn_home(request, shelf, brought),
-            News::Part {
-                shelf,
-                category,
-                part,
-                result,
-            } => self.learn_part(Subject::Category(shelf, category), part, result),
+            News::Part(request, part, result) => self.learn_part(request, part, result),
             News::Search(words, found, failure) => {
                 if let Some(grid) = self.grids.last_mut()
                     && grid.subject == Subject::Search(words)
@@ -439,8 +438,13 @@ impl State {
                 }
             }
             News::Genres(request, genres) => {
-                if self.home.genres_asked == request {
-                    self.home.genres = genres;
+                let asked = self.home.genres_asked.map(|(request, _)| request);
+                if asked == Some(request) {
+                    match genres {
+                        Ok(genres) => self.home.genres = genres,
+                        // They are asked for again with the rest.
+                        Err(_) => self.home.genres_asked = None,
+                    }
                     self.home.arrange(&self.shelves());
                 }
             }
@@ -496,9 +500,11 @@ impl State {
     /// Asks again for all that the drives have, where it is shown.
     fn load_drives(&mut self) {
         let subject = Subject::Category(DRIVES, None);
+        let request = self.next_request();
         for grid in self.grids.iter_mut().filter(|it| it.subject == subject) {
-            (grid.parts, grid.waiting) = (0, true);
+            (grid.request, grid.parts, grid.waiting) = (request, 0, true);
             self.orders.push(Order::Part {
+                request,
                 shelf: DRIVES,
                 category: None,
                 part: 0,
@@ -514,9 +520,11 @@ impl State {
         let trouble = match brought {
             Ok(rows) => {
                 self.home.brought.insert(shelf, rows);
-                if shelf != DRIVES {
+                let today = jiff::Zoned::now().date();
+                let is_asked = self.home.genres_asked.is_some_and(|(_, day)| day == today);
+                if shelf != DRIVES && !is_asked {
                     let request = self.next_request();
-                    self.home.genres_asked = request;
+                    self.home.genres_asked = Some((request, today));
                     self.orders.push(Order::Genres(request, shelf));
                 }
                 // It may tell otherwise now.
@@ -534,28 +542,37 @@ impl State {
         self.home.arrange(&self.shelves());
     }
 
-    fn learn_part(&mut self, subject: Subject, part: usize, result: shelf::Result<Part>) {
+    fn learn_part(&mut self, request: Request, part: usize, result: shelf::Result<Part>) {
         // One that is under others is seen again.
-        let awaits =
-            |grid: &&mut Grid| grid.subject == subject && grid.waiting && part == grid.parts;
+        let awaits = |grid: &&mut Grid| grid.request == request;
         let Some(grid) = self.grids.iter_mut().find(awaits) else {
             return;
         };
         match result {
             Ok(listed) => {
                 // The drives may have changed since they were asked before.
-                if part == 0 {
-                    grid.series.clear();
-                }
-                grid.parts += 1;
+                let before = if part == 0 {
+                    std::mem::take(&mut grid.series)
+                } else {
+                    Vec::new()
+                };
+                grid.parts = part + 1;
                 // A server that has nothing more to say may not say so.
                 grid.waiting = listed.more && !listed.series.is_empty();
                 grid.series.extend(listed.series);
-                grid.focus = grid.focus.min(grid.series.len().saturating_sub(1));
+                // The focus stays on its series, whatever comes around it.
+                let held = before.get(grid.focus);
+                let same = held.and_then(|held| {
+                    let mut series = grid.series.iter();
+                    series.position(|one| one.key == held.key)
+                });
+                let last = grid.series.len().saturating_sub(1);
+                grid.focus = same.unwrap_or(grid.focus.min(last));
                 if grid.waiting
-                    && let Subject::Category(shelf, category) = subject
+                    && let Subject::Category(shelf, category) = grid.subject.clone()
                 {
                     self.orders.push(Order::Part {
+                        request,
                         shelf,
                         category,
                         part: grid.parts,
@@ -599,7 +616,9 @@ impl State {
                 page.focus = same.or(page.focus.and_then(|focus| Some(focus.min(last?))));
                 page.series = details.series.clone();
                 page.trouble = None;
+                self.home.renew(&page.series);
                 page.details = Some(details);
+                self.home.arrange(&self.shelves());
                 self.link_books();
             }
             // What is there already stays to be seen.
@@ -688,10 +707,11 @@ impl State {
         if let Some((shelf, _)) = self.server.take() {
             self.home.brought.remove(&shelf);
             self.home.awaited.remove(&shelf);
+            self.home.told.retain(|key, _| key.shelf != shelf);
         }
         self.home.trouble = None;
         self.home.genres = Vec::new();
-        self.home.genres_asked = 0;
+        self.home.genres_asked = None;
         self.home.copied = Copied::default();
     }
 
@@ -958,15 +978,12 @@ impl State {
 
     fn press_home(&mut self, button: Button) {
         let home = &mut self.home;
-        home.led = if home.row.is_some() {
-            Led::Rows
-        } else {
-            Led::Top
-        };
         let Some(row) = home.row else {
             match button {
-                Button::Left if home.top > 0 => home.top -= 1,
-                Button::Right if home.top + 1 < home.tops.len() => home.top += 1,
+                Button::Left if home.top > 0 => (home.led, home.top) = (Led::Top, home.top - 1),
+                Button::Right if home.top + 1 < home.tops.len() => {
+                    (home.led, home.top) = (Led::Top, home.top + 1);
+                }
                 Button::Down if !home.rows.is_empty() => {
                     (home.led, home.row) = (Led::Rows, Some(0));
                 }
@@ -976,6 +993,7 @@ impl State {
             }
             return;
         };
+        home.led = Led::Rows;
         let column = home.columns[row];
         match button {
             Button::Up if row == 0 => (home.led, home.row) = (Led::Top, None),
@@ -1042,17 +1060,21 @@ impl State {
     }
 
     fn open_category(&mut self, shelf: ShelfId, category: Option<Category>) {
+        let request = self.open_grid(Subject::Category(shelf, category.clone()));
         self.orders.push(Order::Part {
+            request,
             shelf,
-            category: category.clone(),
+            category,
             part: 0,
         });
-        self.open_grid(Subject::Category(shelf, category));
     }
 
-    fn open_grid(&mut self, subject: Subject) {
+    /// Leaves its series to be asked for.
+    fn open_grid(&mut self, subject: Subject) -> Request {
+        let request = self.next_request();
         self.grids.push(Grid {
             subject,
+            request,
             series: Vec::new(),
             parts: 0,
             waiting: true,
@@ -1061,6 +1083,7 @@ impl State {
         });
         self.edition = self.edition.wrapping_add(1);
         self.pages.push(Page::Grid);
+        request
     }
 
     fn press_grid(&mut self, button: Button) {
@@ -1142,7 +1165,7 @@ impl State {
         let wanted = books
             .iter()
             .filter(|book| is_all_read || !book.progress.finished);
-        let left = wanted.filter(|book| self.copy(&book.key).is_none());
+        let left = wanted.filter(|book| matches!(self.copy(&book.key), None | Some(Copy::Failed)));
         left.map(|book| book.key.clone()).collect()
     }
 
@@ -1158,7 +1181,7 @@ impl State {
     pub fn copies(&self) -> Copies {
         if !self.to_copy().is_empty() {
             Copies::Missing
-        } else if !self.copied(|copy| copy != Copy::Whole).is_empty() {
+        } else if !self.copied(is_awaited).is_empty() {
             Copies::Pending
         } else {
             Copies::Whole
@@ -1175,7 +1198,7 @@ impl State {
     fn toggle_copies(&mut self) {
         match self.copies() {
             Copies::Missing => self.copy_books(self.to_copy()),
-            Copies::Pending => self.uncopy(self.copied(|copy| copy != Copy::Whole)),
+            Copies::Pending => self.uncopy(self.copied(is_awaited)),
             Copies::Whole => self.ask(Dialog::Removal { of_series: true }),
         }
     }
@@ -1215,8 +1238,8 @@ impl State {
     pub fn lacks_room(&self) -> bool {
         let details = self.series.as_ref().and_then(|page| page.details.as_ref());
         let mut books = details.into_iter().flat_map(|details| &details.books);
-        let is_awaited = |copy| matches!(copy, Some(Copy::Waiting | Copy::Part(..)));
-        self.home.copied.lacks_room && books.any(|book| is_awaited(self.copy(&book.key)))
+        let is_awaited = |book: &Book| self.copy(&book.key).is_some_and(is_awaited);
+        self.home.copied.lacks_room && books.any(is_awaited)
     }
 
     fn uncopy(&mut self, books: Vec<shelf::Key>) {

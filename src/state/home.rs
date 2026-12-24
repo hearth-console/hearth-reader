@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use jiff::civil::Date;
+
 use super::{DRIVES, HomeRows, Request};
 use crate::copies::Copied;
 use crate::server;
@@ -118,8 +120,8 @@ pub struct Home {
     pub(super) brought: HashMap<ShelfId, HomeRows>,
     /// The series of some genres of the server.
     pub(super) genres: Vec<(Category, Part)>,
-    /// What the genres were asked last.
-    pub(super) genres_asked: Request,
+    /// What the genres were asked last, and when: they are others each day.
+    pub(super) genres_asked: Option<(Request, Date)>,
     pub(super) trouble: Option<Notice>,
     /// What is on this device of the books of the server.
     pub(super) copied: Copied,
@@ -139,6 +141,17 @@ pub struct Home {
 
 impl Home {
     /// Makes the rows of the home screen, and leaves the focus on the same one.
+    /// The rows of the genres are not asked for again when a series changes.
+    pub(super) fn renew(&mut self, series: &Series) {
+        let all = self
+            .genres
+            .iter_mut()
+            .flat_map(|(_, part)| &mut part.series);
+        for one in all.filter(|one| one.key == series.key) {
+            one.clone_from(series);
+        }
+    }
+
     pub(super) fn arrange(&mut self, shelves: &[ShelfId]) {
         self.arrange_top(shelves);
         let of = |shelf: &ShelfId| self.brought.get(shelf);

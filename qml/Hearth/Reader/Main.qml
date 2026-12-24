@@ -229,13 +229,15 @@ Item {
                 return [qsTr("Close"), mark];
             switch (book.copy) {
             case undefined:
-                //: Copies a book from its server.
-                return [qsTr("Close"), mark, qsTr("Download")];
+                return [qsTr("Close"), mark,
+                    //: Copies a book from its server.
+                    qsTr("Download")];
             case "whole":
                 return [qsTr("Close"), mark, qsTr("Remove the download")];
             case "failed":
-                //: After the download of a book failed.
-                return [qsTr("Close"), mark, qsTr("Cancel the download"), qsTr("Download again")];
+                return [qsTr("Close"), mark, qsTr("Cancel the download"),
+                    //: After the download of a book failed.
+                    qsTr("Try again")];
             default:
                 return [qsTr("Close"), mark, qsTr("Cancel the download")];
             }
@@ -243,14 +245,6 @@ Item {
     }
 
     component Removal: Question {
-        required property int books
-
-        // Kept while the dialog fades out.
-        property int count: 0
-
-        onShownChanged: if (shown)
-            count = books
-        title: qsTr("Remove the download of %n book(s)?", "", count)
         details: qsTr("To read away from home, download again.")
         answers: [
             qsTr("Cancel"),
@@ -260,12 +254,15 @@ Item {
 
     Removal {
         about: Reading.RemovingSeries
-        books: root.reader.series.whole ?? 0
+        title: qsTr("Remove the download of %n book(s)?", "", root.reader.series.whole ?? 0)
     }
 
     Removal {
+        readonly property var book: root.reader.edition, root.reader.bookAt(root.reader.series.focus)
+
         about: Reading.RemovingBook
-        books: 1
+        //: %1 is a book: "Volume 3".
+        title: qsTr("Remove the download of “%1”?").arg(Words.shortly(book.name))
     }
 
     Question {

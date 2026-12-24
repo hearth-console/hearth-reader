@@ -243,25 +243,15 @@ impl Desk {
                 News::Home(request, id, self.home(id))
             }
             Order::Part {
+                request,
                 shelf: id,
                 category,
                 part,
             } => {
                 let result = shelf(id).and_then(|it| it.all(category.as_ref(), part));
-                News::Part {
-                    shelf: id,
-                    category,
-                    part,
-                    result,
-                }
+                News::Part(request, part, result)
             }
-            Order::Genres(request, id) => match self.genres(id) {
-                Ok(genres) => News::Genres(request, genres),
-                Err(error) => {
-                    warn!(%error, "the genres of the server are not shown");
-                    return None;
-                }
-            },
+            Order::Genres(request, id) => News::Genres(request, self.genres(id)),
             Order::About(key) => match shelf(key.shelf).and_then(|it| it.open(&key.id)) {
                 Ok(Inside::Books(details)) => News::About(key, details.into()),
                 Ok(Inside::Series(_)) => return None,

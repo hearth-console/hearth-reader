@@ -40,7 +40,13 @@ Item {
         visible: !root.view.waiting && root.view.count === 0
         metrics: root.metrics
         color: Tokens.textSecondary
-        text: Words.trouble(root.view.trouble ?? "") || qsTr("Nothing matches.")
+        text: {
+            if (root.view.trouble !== undefined)
+                return Words.trouble(root.view.trouble);
+            if (root.view.search !== undefined)
+                return qsTr("Nothing matches.");
+            return qsTr("There is nothing to read here yet.");
+        }
     }
 
     CoverGrid {

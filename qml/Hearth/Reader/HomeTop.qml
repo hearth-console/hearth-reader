@@ -61,7 +61,7 @@ Item {
 
             place: index + 1
             icon: ""
-            //: All the comics of a drive plugged into the console.
+            //: All the comics of a drive that is plugged in.
             text: category.name ?? qsTr("USB drive")
         }
     }
@@ -81,6 +81,7 @@ Item {
         Entry {
             place: root.view.tops - 1
             icon: "sign-out"
+            text: qsTr("Quit")
         }
     }
 }

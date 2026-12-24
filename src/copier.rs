@@ -43,6 +43,7 @@ impl From<Error> for Stop {
     fn from(error: Error) -> Self {
         match error {
             Error::File(error) if error.kind() == io::ErrorKind::StorageFull => Self::Full,
+            Error::Unwanted => Self::Unwanted,
             error => Self::Error(error),
         }
     }
@@ -51,11 +52,18 @@ impl From<Error> for Stop {
 struct Work {
     shelves: Arc<Shelves>,
     tell: Tell,
+    /// The last book that was put off: what is there of its file is of use the
+    /// next time.
+    begun: Option<String>,
 }
 
 impl Copier {
     pub fn start(shelves: Arc<Shelves>, tell: Tell) -> io::Result<Self> {
-        let work = Work { shelves, tell };
+        let mut work = Work {
+            shelves,
+            tell,
+            begun: None,
+        };
         let (more, asked) = mpsc::channel();
         thread::Builder::new()
             .name("copier".to_owned())
@@ -72,17 +80,24 @@ impl Copier {
 
 impl Work {
     /// False when something is left for later.
-    fn copy_all(&self) -> bool {
+    fn copy_all(&mut self) -> bool {
         // The server that does not give two books in a row gives none.
         let mut has_failed = false;
+        let mut put_off = None;
         while let Some((server, copies)) = self.shelves.copied()
             && let Some((series, book)) = copies.next()
         {
+            if copies.is_full() || put_off.as_ref() == Some(&book) {
+                return false;
+            }
             let copied = self.copy(&*server, &copies, &series, &book);
             let is_later = matches!(&copied, Err(Stop::Error(error)) if error.is_passing(&*server));
-            // What is there of its file is of use the next time.
             if !is_later {
                 server.close(&book);
+            } else if let Some(before) = self.begun.replace(book.clone())
+                && before != book
+            {
+                server.close(&before);
             }
             match copied {
                 Ok(()) | Err(Stop::Unwanted) => {}
@@ -96,8 +111,9 @@ impl Work {
                     warn!(%error, "a book is not copied");
                     if is_later {
                         copies.put_off(&book);
-                    } else {
-                        copies.fail(&book);
+                        put_off = Some(book);
+                    } else if let Err(error) = copies.fail(&series, &book) {
+                        warn!(%error, "this book will be tried again");
                     }
                 }
             }
@@ -119,6 +135,8 @@ impl Work {
         series: &str,
         book: &str,
     ) -> std::result::Result<(), Stop> {
+        // Held first: one that is not wanted from now on is closed.
+        server.hold(book);
         if !copies.reach(book, 0) {
             return Err(Stop::Unwanted);
         }
@@ -153,7 +171,7 @@ impl Work {
                 copies.put_page(book, index, &page)?;
             }
         }
-        Ok(copies.finish(series, book, pages)?)
+        Ok(copies.finish(series, book, &pages)?)
     }
 }
 

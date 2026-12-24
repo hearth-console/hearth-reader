@@ -121,6 +121,10 @@ impl Shelf for Backed {
         self.server.mark(book, progress)
     }
 
+    fn hold(&self, book: &str) {
+        self.server.hold(book);
+    }
+
     fn close(&self, book: &str) {
         self.server.close(book);
     }

@@ -3,13 +3,30 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::warn;
 
 use crate::files;
+
+/// Where a damaged file goes.
+fn aside(file: &Path) -> PathBuf {
+    file.with_extension("damaged")
+}
+
+fn remove(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Removes the file of some notes, and what was set aside of it.
+pub fn discard(file: &Path) -> io::Result<()> {
+    remove(file).and(remove(&aside(file)))
+}
 
 /// One note for each of them, in a file.
 #[derive(Debug)]
@@ -31,7 +48,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
                     io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
                 ) =>
             {
-                let aside = file.with_extension("damaged");
+                let aside = aside(&file);
                 warn!(%error, ?aside, "what was remembered cannot be read");
                 fs::rename(&file, aside)?;
                 BTreeMap::new()
@@ -70,10 +87,11 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
         self.write()
     }
 
-    /// Forgets all those whose names start like this.
+    /// Forgets all those whose names start like this. What was set aside may
+    /// hold some too.
     pub fn forget_all(&mut self, start: &str) -> io::Result<()> {
         self.notes.retain(|name, _| !name.starts_with(start));
-        self.write()
+        self.write().and(remove(&aside(&self.file)))
     }
 
     fn write(&mut self) -> io::Result<()> {

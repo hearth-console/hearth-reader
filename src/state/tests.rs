@@ -342,6 +342,19 @@ fn a_series_of_a_server_is_kept_on_this_device() -> TestResult {
     assert_eq!(state.take_orders(), [uncopy]);
     assert!(!state.is_series_copied());
 
+    // Another could not be copied: it is tried again, or removed.
+    let mut copied = Copied::default();
+    copied.states.insert(keys(&[3])[0].clone(), Copy::Failed);
+    state.learn(News::Copies(SERVER, copied));
+    state.choose_long(2);
+    state.choose(0, 3);
+    let copy = Order::Copy(details.clone(), keys(&[3]));
+    assert_eq!(state.take_orders(), [copy]);
+    state.choose_long(2);
+    state.choose(0, 3);
+    assert!(state.take_orders().is_empty());
+    press(&mut state, &[Button::Back]);
+
     // The focus stays on its book, and so does what is asked about it.
     state.choose_long(1);
     let mut shorter = details.clone();

@@ -188,7 +188,14 @@ impl Workers {
     }
 
     fn open(&self, book: shelf::Key, series: shelf::Key) {
-        self.desk.opened().insert(book.clone());
+        {
+            // The writer closes none in between.
+            let mut opened = self.desk.opened();
+            opened.insert(book.clone());
+            if let Ok(shelf) = self.desk.shelves.of(book.shelf) {
+                shelf.hold(&book.id);
+            }
+        }
         let desk = Arc::clone(&self.desk);
         let opening = thread::Builder::new().name("opening".to_owned());
         let opening = opening.spawn(move || {
@@ -354,13 +361,13 @@ impl Desk {
     fn sign_out(&self) -> shelf::Result<()> {
         self.keep(ACCOUNT, &None::<Account>);
         let catalogue = self.shelves.catalogue();
-        self.shelves.unlink()?;
+        let unlinked = self.shelves.unlink();
         // The server does not know them, and their names may hold its key.
-        if let Some(catalogue) = catalogue {
-            self.owed.forget_all(&catalogue)?;
-            self.habits().forget_all(&catalogue)?;
-        }
-        Ok(())
+        let forgotten = catalogue.map_or(Ok(()), |catalogue| {
+            let owed = self.owed.forget_all(&catalogue);
+            owed.and(self.habits().forget_all(&catalogue))
+        });
+        Ok(unlinked.and(forgotten)?)
     }
 
     fn keep(&self, file: &str, content: &impl serde::Serialize) {
@@ -408,10 +415,11 @@ impl Desk {
                     Ok(())
                 }
                 Order::Close(book) => {
-                    // The reader may have opened it again in the meantime.
                     let shelf = self.shelves.of(book.shelf);
+                    let opened = self.opened();
+                    // The reader may have opened it again in the meantime.
                     if let Ok(shelf) = shelf
-                        && !self.opened().contains(&book)
+                        && !opened.contains(&book)
                     {
                         shelf.close(&book.id);
                     }

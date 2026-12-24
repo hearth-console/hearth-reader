@@ -13,11 +13,15 @@ use crate::files;
 use crate::naming::{self, Name};
 use crate::notes::Notes;
 use crate::shelf::{
-    self, Book, Cover, Details, Error, Flow, Key, Pages, Progress, Result, Series, ShelfId, Size,
+    self, Book, Cover, Details, Error, Flow, Key, Pages, Progress, Result, Series, ShelfId,
 };
 
 const NOTES: &str = "series.json";
 const COVER: &str = "cover";
+/// What tells about the pages of a book, beside them.
+const PAGES: &str = "pages.json";
+/// How much room must be gained before the copies go on by themselves, in bytes.
+const GAIN: u64 = 1 << 26;
 
 /// How far a book is copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +31,7 @@ pub enum Copy {
     /// So many of its pages are there, and how many it has.
     Part(usize, usize),
     Whole,
-    /// It cannot be, for as long as the application runs.
+    /// It cannot be, unless the reader asks for it again.
     Failed,
 }
 
@@ -53,10 +57,10 @@ struct Kept {
     series: Notes<KeptSeries>,
     /// How many pages of the book that is being copied are there.
     under_way: Option<(String, usize)>,
-    failed: HashSet<String>,
     /// Those that come after the others: the server did not give them.
     later: HashSet<String>,
-    has_no_room: bool,
+    /// How much was free on the device when there was no room for the rest.
+    room_left: Option<u64>,
     is_closed: bool,
 }
 
@@ -76,14 +80,15 @@ struct KeptBook {
     name: Name,
     pages: usize,
     progress: Progress,
-    /// Once all its pages are there.
-    whole: Option<Whole>,
+    stage: Stage,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Whole {
-    sizes: Vec<Option<Size>>,
-    flow: Option<Flow>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Stage {
+    Awaited,
+    /// All its pages are there, and what tells about them.
+    Whole,
+    Failed,
 }
 
 /// Where the copies of all the readers are, each in a directory of their own.
@@ -106,9 +111,8 @@ impl Store {
             kept: Mutex::new(Kept {
                 series: Notes::open(directory.join(NOTES))?,
                 under_way: None,
-                failed: HashSet::new(),
                 later: HashSet::new(),
-                has_no_room: false,
+                room_left: None,
                 is_closed: false,
             }),
             directory,
@@ -173,7 +177,7 @@ impl Copies {
     fn change(&self) -> Result<MutexGuard<'_, Kept>> {
         let kept = self.kept();
         if kept.is_closed {
-            return Err(Error::Gone);
+            return Err(Error::Unwanted);
         }
         Ok(kept)
     }
@@ -193,25 +197,28 @@ impl Copies {
         let mut wanted = Vec::new();
         for book in &details.books {
             let known = before.iter().find(|known| known.id == book.key.id);
-            if known.is_none() && !books.contains(&book.key) {
-                continue;
-            }
+            let is_asked = books.contains(&book.key);
+            let stage = match known.map(|known| known.stage) {
+                None if !is_asked => continue,
+                None => Stage::Awaited,
+                Some(Stage::Failed) if is_asked => Stage::Awaited,
+                Some(stage) => stage,
+            };
+            // The server may not know how many there are.
+            let whole = known.filter(|_| stage == Stage::Whole);
             wanted.push(KeptBook {
                 id: book.key.id.clone(),
                 name: book.name.clone(),
-                pages: book.pages,
+                pages: whole.map_or(book.pages, |known| known.pages),
                 progress: book.progress,
-                whole: known.and_then(|known| known.whole.clone()),
+                stage,
             });
         }
         // Those that the server does not have any more are still there to read.
         let is_gone = |book: &KeptBook| wanted.iter().all(|it| it.id != book.id);
         let gone: Vec<KeptBook> = before.into_iter().filter(is_gone).collect();
         wanted.extend(gone);
-        for book in books {
-            kept.failed.remove(&book.id);
-        }
-        kept.has_no_room = false;
+        kept.room_left = None;
         let series = KeptSeries {
             title: details.series.title.clone(),
             authors: details.authors.clone(),
@@ -225,7 +232,7 @@ impl Copies {
     /// Removes these books of a series from the device.
     pub fn drop_books(&self, series: &str, books: &[Key]) -> Result<()> {
         let mut kept = self.change()?;
-        kept.has_no_room = false;
+        kept.room_left = None;
         let Some(mut note) = kept.series.of(series) else {
             return Ok(());
         };
@@ -261,7 +268,7 @@ impl Copies {
             books.map(move |book| (id.clone(), book))
         });
         let mut left: Vec<(String, String)> = books
-            .filter(|(_, book)| book.whole.is_none() && !kept.failed.contains(&book.id))
+            .filter(|(_, book)| book.stage == Stage::Awaited)
             .map(|(series, book)| (series, book.id))
             .collect();
         left.sort_by_key(|(_, book)| kept.later.contains(book));
@@ -287,11 +294,19 @@ impl Copies {
     pub fn stop_for_room(&self) {
         let mut kept = self.kept();
         kept.under_way = None;
-        kept.has_no_room = true;
+        kept.room_left = Some(files::room(&self.directory).unwrap_or_default());
     }
 
     pub fn lacks_room(&self) -> bool {
-        self.kept().has_no_room
+        self.kept().room_left.is_some()
+    }
+
+    /// Whether the device has as little room as when the copies stopped for it.
+    pub fn is_full(&self) -> bool {
+        let is_gained = |before| files::room(&self.directory).is_ok_and(|it| it >= before + GAIN);
+        self.kept()
+            .room_left
+            .is_some_and(|before| !is_gained(before))
     }
 
     pub fn wants(&self, book: &str) -> bool {
@@ -317,7 +332,7 @@ impl Copies {
         let mut kept = self.kept();
         let is_wanted = Self::is_wanted(&kept, book);
         kept.under_way = is_wanted.then(|| (book.to_owned(), pages));
-        kept.has_no_room = false;
+        kept.room_left = None;
         is_wanted
     }
 
@@ -345,7 +360,30 @@ impl Copies {
     }
 
     /// All the pages are there.
-    pub fn finish(&self, series: &str, book: &str, pages: Pages) -> Result<()> {
+    pub fn finish(&self, series: &str, book: &str, pages: &Pages) -> Result<()> {
+        self.end(series, book, |it| {
+            files::keep(&self.place(book).join(PAGES), pages)?;
+            it.pages = pages.sizes.len();
+            it.stage = Stage::Whole;
+            Ok(())
+        })
+    }
+
+    pub fn fail(&self, series: &str, book: &str) -> Result<()> {
+        self.end(series, book, |it| {
+            it.stage = Stage::Failed;
+            Ok(())
+        })
+    }
+
+    /// The copy of a book has ended, one way or the other. Nothing is written of
+    /// one that is not wanted any more.
+    fn end(
+        &self,
+        series: &str,
+        book: &str,
+        change: impl FnOnce(&mut KeptBook) -> Result<()>,
+    ) -> Result<()> {
         let mut kept = self.change()?;
         kept.under_way = None;
         kept.later.remove(book);
@@ -353,19 +391,9 @@ impl Copies {
             return Ok(());
         };
         if let Some(book) = note.books.iter_mut().find(|it| it.id == book) {
-            book.pages = pages.sizes.len();
-            book.whole = Some(Whole {
-                sizes: pages.sizes,
-                flow: pages.flow,
-            });
+            change(book)?;
         }
         Ok(kept.series.keep(series, note)?)
-    }
-
-    pub fn fail(&self, book: &str) {
-        let mut kept = self.kept();
-        kept.under_way = None;
-        kept.failed.insert(book.to_owned());
     }
 
     /// How far each book is copied, of those that are to be.
@@ -373,8 +401,8 @@ impl Copies {
         let kept = self.kept();
         let books = kept.series.values().flat_map(|series| &series.books);
         let state = |book: &KeptBook| match &kept.under_way {
-            _ if book.whole.is_some() => Copy::Whole,
-            _ if kept.failed.contains(&book.id) => Copy::Failed,
+            _ if book.stage == Stage::Whole => Copy::Whole,
+            _ if book.stage == Stage::Failed => Copy::Failed,
             Some((id, there)) if *id == book.id => Copy::Part(*there, book.pages),
             _ => Copy::Waiting,
         };
@@ -387,7 +415,8 @@ impl Copies {
 
     fn describe(&self, id: &str, series: &KeptSeries) -> Details {
         let key = self.key(id);
-        let whole = series.books.iter().filter(|book| book.whole.is_some());
+        let books = series.books.iter();
+        let whole = books.filter(|book| book.stage == Stage::Whole);
         let books: Vec<Book> = whole
             .map(|book| Book {
                 key: self.key(&book.id),
@@ -444,26 +473,27 @@ impl Copies {
         (!details.books.is_empty()).then_some(details)
     }
 
-    /// Adds the books that are here, and that the server does not list any more.
+    /// Adds what is known here: the books that the server does not list any more,
+    /// and how many pages the others have, which it may not know.
     pub fn complete(&self, mut details: Details) -> Details {
         let here = self.details(&details.series.key.id);
         let books = here.into_iter().flat_map(|here| here.books);
         for book in books {
-            if details.books.iter().all(|it| it.key != book.key) {
-                details.books.push(book);
+            match details.books.iter_mut().find(|it| it.key == book.key) {
+                Some(listed) => listed.pages = book.pages,
+                None => details.books.push(book),
             }
         }
         details
     }
 
     pub fn pages(&self, book: &str) -> Option<Pages> {
-        let kept = self.kept();
-        let mut all = kept.series.values().flat_map(|series| &series.books);
-        let whole = all.find(|it| it.id == book)?.whole.clone()?;
-        Some(Pages {
-            sizes: whole.sizes,
-            flow: whole.flow,
-        })
+        {
+            let kept = self.kept();
+            let mut all = kept.series.values().flat_map(|series| &series.books);
+            all.find(|it| it.id == book && it.stage == Stage::Whole)?;
+        }
+        files::read(&self.place(book).join(PAGES)).ok()?
     }
 
     /// The file of the picture of a page, if it is there already.

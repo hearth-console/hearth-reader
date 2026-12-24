@@ -1,6 +1,7 @@
 //! What becomes of the reader when a server moves, fails or lies. The servers
 //! here only answer what a test tells them to.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -259,16 +260,18 @@ fn a_place_waits_for_the_server_to_hear_it() -> TestResult {
 fn a_book_that_the_server_refuses_does_not_hold_the_others() -> TestResult {
     let (server, asked) = serve(|first| {
         if first.starts_with("patch /api/v1/books/a/") {
+            plain(403, "")
+        } else if first.starts_with("patch /api/v1/books/b/") {
             plain(500, "")
         } else {
             komga(first)
         }
     })?;
     let (reader, owing) = (sign_in(server)?, Owing::new()?);
-    owing.run(&reader, &["a", "b"])?;
-    assert!(marked(&asked).iter().any(|book| book == "b"));
+    owing.run(&reader, &["a", "b", "c"])?;
+    assert!(marked(&asked).iter().any(|book| book == "c"));
     owing.run(&reader, &[])?;
-    assert_eq!(marked(&asked), ["a"]);
+    assert_eq!(marked(&asked), ["a", "b"]);
     Ok(())
 }
 
@@ -419,6 +422,8 @@ fn a_catalogue_is_read_from_its_files() -> TestResult {
     let series = shelf.latest(Some(&libraries[0].id))?.series;
     let details = shelf.details(&series[0].key.id)?;
     let book = &details.books[0].key.id;
+    assert!(shelf.pages(book).is_err());
+    shelf.hold(book);
     assert_eq!(shelf.pages(book)?.sizes, [None, None]);
     // The file is there now.
     for _ in asked.try_iter() {}
@@ -432,7 +437,16 @@ fn a_catalogue_is_read_from_its_files() -> TestResult {
     let shelf = server::open(&account, 1, &places)?;
     let started = shelf.started()?;
     assert_eq!((&started[0].key.id, started[0].progress), (book, place));
+    assert_eq!(started[0].pages, 2);
+    shelf.hold(book);
     assert_eq!(shelf.page(book, 0)?, picture("1.png"));
+
+    // Nothing is fetched for a reader who has signed out.
+    for _ in asked.try_iter() {}
+    shelf.retire();
+    shelf.hold(book);
+    assert!(shelf.pages(book).is_err());
+    assert!(asked.try_recv().is_err());
     Ok(())
 }
 
@@ -512,9 +526,12 @@ fn what_answers_in_place_of_the_server_is_not_believed() -> TestResult {
         let book = details.books[0].key.clone();
 
         is_portal.store(true, Ordering::Relaxed);
+        for _ in asked.try_iter() {}
         copies.want(&details, std::slice::from_ref(&book))?;
+        let has_asked = Cell::new(false);
         copy_until(&owing.shelves, &copies, |it| {
-            it.states()[&book] != Copy::Waiting || asked.try_iter().count() > 0
+            has_asked.set(has_asked.get() || asked.try_iter().count() > 0);
+            has_asked.get() && !matches!(it.states()[&book], Copy::Part(..))
         })?;
         assert_eq!(copies.states()[&book], Copy::Waiting);
         owing.run(&account, &["book-1"])?;
@@ -559,6 +576,7 @@ fn a_file_is_fetched_from_where_it_was_left() -> TestResult {
     let shelf = server::open(&sign_in(server)?, 1, &state.path().join("read.json"))?;
     let library = shelf.libraries()?.remove(0).id;
     let book = shelf.latest(Some(&library))?.series.remove(0).key.id;
+    shelf.hold(&book);
     assert!(shelf.pages(&book).is_err());
     assert_eq!(shelf.pages(&book)?.sizes, [None]);
     let is_start = |it: &Asked| it.iter().any(|line| line.starts_with("range: bytes=0-"));

@@ -172,7 +172,7 @@ impl Size {
 
 /// What a book shows before its first picture is read. A page whose size is not
 /// known is taken for an upright one until it is there.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pages {
     pub sizes: Vec<Option<Size>>,
     /// What the book itself tells, where the series does not.
@@ -204,6 +204,8 @@ pub enum Error {
     Damaged(String),
     #[error("it is not there any more")]
     Gone,
+    #[error("nobody waits for it any more")]
+    Unwanted,
 }
 
 impl Error {
@@ -213,7 +215,7 @@ impl Error {
         match self {
             Self::Server(error) => error.is_passing() || shelf.libraries().is_err(),
             Self::Gone => shelf.libraries().is_err(),
-            Self::File(_) | Self::Damaged(_) => false,
+            Self::File(_) | Self::Damaged(_) | Self::Unwanted => false,
         }
     }
 }
@@ -242,8 +244,10 @@ pub trait Shelf: Send + Sync {
     fn page(&self, book: &str, index: usize) -> Result<Vec<u8>>;
     fn cover(&self, of: &Cover) -> Result<Vec<u8>>;
     fn mark(&self, book: &str, progress: Progress) -> Result<()>;
-    /// Holds this book no more: the reader is done with it, or does not wait for
-    /// it any more.
+    /// Somebody will read this book: what takes long to come is only fetched
+    /// between this and [`Self::close`].
+    fn hold(&self, _book: &str) {}
+    /// Nobody reads this book, nor waits for it any more.
     fn close(&self, _book: &str) {}
     /// Nobody reads from it any more: nothing is fetched nor written.
     fn retire(&self) {}

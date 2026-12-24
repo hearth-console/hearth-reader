@@ -207,14 +207,6 @@ impl Dialog {
             _ => (Button::Left, Button::Right),
         }
     }
-
-    fn buttons(self) -> usize {
-        match self {
-            Self::Quit | Self::SignOut => 2,
-            Self::Book { on_server } => 2 + usize::from(on_server),
-            Self::Unreadable(_) => 1,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,11 +551,11 @@ impl State {
         let (pages, habit) = match pages {
             Ok((pages, habit)) if !pages.sizes.is_empty() => (pages, habit),
             Ok(_) => {
-                self.orders.push(Order::Close(book.key));
+                self.end_opening(book);
                 return self.ask(Dialog::Unreadable(Unreadable::Damaged));
             }
             Err(error) => {
-                self.orders.push(Order::Close(book.key));
+                self.end_opening(book);
                 return self.ask(Dialog::Unreadable(match error {
                     shelf::Error::Damaged(_) => Unreadable::Damaged,
                     shelf::Error::Server(server::Error::Unreachable(_)) => Unreadable::Unreachable,
@@ -593,7 +585,16 @@ impl State {
 
     fn give_up_book(&mut self) {
         if let Some(book) = self.opening.take() {
-            self.orders.push(Order::Close(book.key));
+            self.end_opening(book);
+        }
+    }
+
+    /// The book does not come.
+    fn end_opening(&mut self, book: Book) {
+        self.orders.push(Order::Close(book.key));
+        // What its series is may have been told meanwhile, to no use.
+        if self.series.as_ref().is_some_and(|it| it.details.is_none()) {
+            self.load_details();
         }
     }
 
@@ -685,9 +686,9 @@ impl State {
     /// A finger touched an element: the cards by their row and column, and the
     /// buttons of what is over the page by their column.
     pub fn choose(&mut self, row: usize, column: usize) {
-        if let Some((dialog, _)) = &mut self.dialog {
-            if column < dialog.buttons() {
-                self.dialog = Some((*dialog, column));
+        if let Some((dialog, _)) = self.dialog {
+            if column < self.answers(dialog) {
+                self.dialog = Some((dialog, column));
                 self.press(Button::Confirm);
             }
             return;
@@ -1040,6 +1041,12 @@ impl State {
         }
     }
 
+    fn book_with_focus(&self) -> Option<shelf::Key> {
+        let page = self.series.as_ref()?;
+        let book = page.details.as_ref()?.books.get(page.focus?)?;
+        Some(book.key.clone())
+    }
+
     /// How far a book is copied to this device, if it is to be.
     pub fn copy(&self, book: &shelf::Key) -> Option<Copy> {
         self.home.copied.states.get(book).copied()
@@ -1054,12 +1061,8 @@ impl State {
         let wanted = books
             .iter()
             .filter(|book| is_all_read || !book.progress.finished);
-        let left = wanted.filter(|book| self.is_to_copy(&book.key));
+        let left = wanted.filter(|book| self.copy(&book.key).is_none());
         left.map(|book| book.key.clone()).collect()
-    }
-
-    fn is_to_copy(&self, book: &shelf::Key) -> bool {
-        matches!(self.copy(book), None | Some(Copy::Failed))
     }
 
     /// Whether the books that are left to read are on this device, or will be.
@@ -1077,16 +1080,11 @@ impl State {
         }
     }
 
-    fn toggle_copy(&mut self, index: usize) {
-        let details = self.series.as_ref().and_then(|page| page.details.as_ref());
-        let Some(book) = details.and_then(|details| details.books.get(index)) else {
-            return;
-        };
-        let key = book.key.clone();
-        if self.is_to_copy(&key) {
-            self.copy_books(vec![key]);
+    fn toggle_copy(&mut self, book: shelf::Key) {
+        if self.copy(&book).is_none() {
+            self.copy_books(vec![book]);
         } else {
-            self.uncopy(vec![key]);
+            self.uncopy(vec![book]);
         }
     }
 
@@ -1176,11 +1174,25 @@ impl State {
         self.dialog = Some((dialog, 0));
     }
 
+    /// The copy of a book that failed can be removed, or tried again.
+    fn answers(&self, dialog: Dialog) -> usize {
+        let is_failed = || {
+            let copy = self.book_with_focus().and_then(|book| self.copy(&book));
+            copy == Some(Copy::Failed)
+        };
+        match dialog {
+            Dialog::Quit | Dialog::SignOut => 2,
+            Dialog::Book { on_server: true } => 3 + usize::from(is_failed()),
+            Dialog::Book { on_server: false } => 2,
+            Dialog::Unreadable(_) => 1,
+        }
+    }
+
     fn press_dialog(&mut self, dialog: Dialog, focus: usize, button: Button) {
         let (before, after) = dialog.ways();
         match button {
             _ if button == before && focus > 0 => self.dialog = Some((dialog, focus - 1)),
-            _ if button == after && focus + 1 < dialog.buttons() => {
+            _ if button == after && focus + 1 < self.answers(dialog) => {
                 self.dialog = Some((dialog, focus + 1));
             }
             Button::Back => self.dialog = None,
@@ -1195,10 +1207,11 @@ impl State {
                         self.orders.push(Order::SignOut);
                     }
                     Dialog::Book { .. } => {
-                        let book = self.series.as_ref().and_then(|page| page.focus);
-                        match (book, focus) {
-                            (Some(book), 1) => self.toggle_read(book),
-                            (Some(book), 2) => self.toggle_copy(book),
+                        let index = self.series.as_ref().and_then(|page| page.focus);
+                        match (index, self.book_with_focus(), focus) {
+                            (Some(index), _, 1) => self.toggle_read(index),
+                            (_, Some(book), 2) => self.toggle_copy(book),
+                            (_, Some(book), 3) => self.copy_books(vec![book]),
                             _ => {}
                         }
                     }

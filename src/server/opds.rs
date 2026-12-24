@@ -10,7 +10,7 @@
 
 mod feed;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
@@ -58,9 +58,6 @@ const LARGEST_FEED: u64 = 8 << 20;
 const DEEPEST_COVER: usize = 3;
 /// Wider than any screen, in pixels.
 const WIDEST: &str = "3840";
-/// How many books are held in their files: that which is read, and that which is
-/// opened next.
-const MOST_FILES: usize = 2;
 /// The largest file of a book, in bytes.
 const LARGEST_FILE: u64 = 4 << 30;
 /// How much of a file is asked for at once, in bytes.
@@ -348,8 +345,8 @@ pub struct Opds {
     seen: Mutex<HashMap<String, (String, Entry)>>,
     /// Where the later parts of a feed are.
     parts: Mutex<HashMap<(Url, usize), Url>>,
-    /// The last that was opened comes last.
-    files: Mutex<VecDeque<(String, Held)>>,
+    /// Those of the books that are held; `None` once nobody reads from it.
+    files: Mutex<Option<HashMap<String, Held>>>,
 }
 
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -368,11 +365,11 @@ impl Opds {
         Ok(Self {
             client: Client::new(&account.address, &account.key)?,
             shelf,
-            reader: format!("{} {}", account.address, account.name),
+            reader: account.reader(),
             places: Mutex::new(Some(places)),
             seen: Mutex::default(),
             parts: Mutex::default(),
-            files: Mutex::default(),
+            files: Mutex::new(Some(HashMap::new())),
         })
     }
 
@@ -432,9 +429,11 @@ impl Opds {
     }
 
     /// A book of a series, where the reader left it.
-    fn book(&self, series: &Series, id: String, entry: Entry) -> Book {
+    fn book(&self, series: &Series, id: String, mut entry: Entry) -> Book {
         let place = self.note(&entry);
         let place = place.and_then(|note| lock(&self.places).as_ref()?.of(&note));
+        let before = lock(&self.seen).get(&id).and_then(|(_, seen)| seen.length);
+        entry.length = before.or_else(|| place.as_ref()?.entry.length);
         let stream = entry.stream.as_ref();
         let told = stream.and_then(|stream| {
             let read = stream.last_read.filter(|read| *read > 0)?;
@@ -450,7 +449,7 @@ impl Opds {
             series: series.key.clone(),
             series_title: series.title.clone(),
             name: Name::read(&entry.title, &series.title),
-            pages: stream.map_or(0, |stream| stream.count),
+            pages: stream.map_or(entry.length.unwrap_or(0), |stream| stream.count),
             progress: progress.unwrap_or_default(),
         };
         lock(&self.seen).insert(id, (series.key.id.clone(), entry));
@@ -528,16 +527,9 @@ impl Opds {
         act: impl FnOnce(&mut Archive) -> shelf::Result<T>,
     ) -> shelf::Result<T> {
         let held = {
-            let mut files = lock(&self.files);
-            let known = files.iter().position(|(book, _)| book == id);
-            let opened = known.and_then(|index| files.remove(index));
-            let opened = opened.unwrap_or_else(|| (id.to_owned(), Held::default()));
-            let held = Arc::clone(&opened.1);
-            files.push_back(opened);
-            if files.len() > MOST_FILES {
-                files.pop_front();
-            }
-            held
+            let files = lock(&self.files);
+            let held = files.as_ref().and_then(|files| files.get(id));
+            Arc::clone(held.ok_or(shelf::Error::Unwanted)?)
         };
         // The others that ask for it wait until it is there.
         let mut file = lock(&held);
@@ -591,8 +583,9 @@ impl Opds {
     /// Fails once nobody waits for this file any more.
     fn make_sure_it_is_awaited(&self, held: &Held) -> shelf::Result<()> {
         let files = lock(&self.files);
-        let is_awaited = files.iter().any(|(_, file)| Arc::ptr_eq(file, held));
-        is_awaited.then_some(()).ok_or(shelf::Error::Gone)
+        let mut files = files.iter().flat_map(HashMap::values);
+        let is_awaited = files.any(|file| Arc::ptr_eq(file, held));
+        is_awaited.then_some(()).ok_or(shelf::Error::Unwanted)
     }
 
     /// The address of the cover of a feed: that of the first of its entries that
@@ -656,9 +649,7 @@ impl Shelf for Opds {
             }
             asked.insert(place.series.clone());
             all.push(match self.details(&place.series) {
-                Err(error @ shelf::Error::Server(Error::Unreachable(_) | Error::Refused)) => {
-                    return Err(error);
-                }
+                Err(error) if error.is_passing(self) => return Err(error),
                 Ok(details) if details.books.iter().any(|it| it.key.id == place.book) => details,
                 _ => self.alone(&place.book, place.entry),
             });
@@ -745,7 +736,13 @@ impl Shelf for Opds {
                 sizes: vec![None; stream.count],
                 flow: None,
             }),
-            (None, Some(url)) => self.with_file(book, url, Archive::describe),
+            (None, Some(url)) => {
+                let pages = self.with_file(book, url, Archive::describe)?;
+                if let Some((_, entry)) = lock(&self.seen).get_mut(book) {
+                    entry.length = Some(pages.sizes.len());
+                }
+                Ok(pages)
+            }
             (None, None) => Err(shelf::Error::Gone),
         }
     }
@@ -786,16 +783,24 @@ impl Shelf for Opds {
             progress,
         };
         let mut places = lock(&self.places);
-        let places = places.as_mut().ok_or(shelf::Error::Gone)?;
+        let places = places.as_mut().ok_or(shelf::Error::Unwanted)?;
         Ok(places.keep(&note, place)?)
     }
 
+    fn hold(&self, book: &str) {
+        if let Some(files) = &mut *lock(&self.files) {
+            files.entry(book.to_owned()).or_default();
+        }
+    }
+
     fn close(&self, book: &str) {
-        lock(&self.files).retain(|(held, _)| held != book);
+        if let Some(files) = &mut *lock(&self.files) {
+            files.remove(book);
+        }
     }
 
     fn retire(&self) {
-        lock(&self.files).clear();
+        *lock(&self.files) = None;
         *lock(&self.places) = None;
     }
 }

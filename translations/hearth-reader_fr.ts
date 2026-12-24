@@ -67,7 +67,7 @@
     </message>
     <message>
         <source>Komga, Kavita, or an OPDS catalogue. For example: 192.168.1.20</source>
-        <translation>Komga, Kavita ou un catalogue OPDS. Par exemple&#xa0;: 192.168.1.20</translation>
+        <translation>Komga, Kavita ou un catalogue OPDS. Par exemple : 192.168.1.20</translation>
     </message>
 </context>
 <context>
@@ -83,7 +83,7 @@
     <message>
         <source>“%1”</source>
         <extracomment>The title of what a search found. %1 is what was typed.</extracomment>
-        <translation>«&#xa0;%1&#xa0;»</translation>
+        <translation>« %1 »</translation>
     </message>
     <message>
         <source>No comic was found.</source>
@@ -158,7 +158,7 @@
     <message>
         <source>Keyboard layout: %1</source>
         <extracomment>The spoken name of the key that changes where the letters of the on-screen keyboard stand. %1 is where they stand: &quot;AZERTY&quot;.</extracomment>
-        <translation>Disposition du clavier&#xa0;: %1</translation>
+        <translation>Disposition du clavier : %1</translation>
     </message>
     <message>
         <source>Backspace</source>
@@ -211,7 +211,7 @@
     <name>Main</name>
     <message>
         <source>Quit Hearth Reader?</source>
-        <translation>Quitter Hearth Reader&#xa0;?</translation>
+        <translation>Quitter Hearth Reader ?</translation>
     </message>
     <message>
         <source>Your place in each book is kept.</source>
@@ -227,7 +227,7 @@
     </message>
     <message>
         <source>Sign out of your server?</source>
-        <translation>Se déconnecter de votre serveur&#xa0;?</translation>
+        <translation>Se déconnecter de votre serveur ?</translation>
     </message>
     <message>
         <source>Cancel</source>
@@ -247,6 +247,7 @@
     </message>
     <message>
         <source>Close</source>
+        <extracomment>To copy a book to this device, after it failed.</extracomment>
         <translation>Fermer</translation>
     </message>
     <message>
@@ -288,6 +289,10 @@
     <message>
         <source>Your comics stay there. Your place in each of them, and those kept on this device, are removed from it.</source>
         <translation>Vos BD y restent. La page où vous en êtes dans chacune, et celles gardées sur cet appareil, en sont retirées.</translation>
+    </message>
+    <message>
+        <source>Try to keep it again</source>
+        <translation>Réessayer de le garder</translation>
     </message>
 </context>
 <context>
@@ -371,7 +376,7 @@
     <message>
         <source>End of “%1”</source>
         <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
-        <translation>Fin de «&#xa0;%1&#xa0;»</translation>
+        <translation>Fin de « %1 »</translation>
     </message>
     <message>
         <source>Read on</source>
@@ -387,17 +392,17 @@
     <message>
         <source>Continue: %1</source>
         <extracomment>%1 is a book that the reader has started: &quot;Volume 3&quot;.</extracomment>
-        <translation>Reprendre&#xa0;: %1</translation>
+        <translation>Reprendre : %1</translation>
     </message>
     <message>
         <source>Read again: %1</source>
         <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
-        <translation>Relire&#xa0;: %1</translation>
+        <translation>Relire : %1</translation>
     </message>
     <message>
         <source>Read: %1</source>
         <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
-        <translation>Lire&#xa0;: %1</translation>
+        <translation>Lire : %1</translation>
     </message>
     <message>
         <source>Back</source>
@@ -464,7 +469,7 @@
     </message>
     <message>
         <source>When the screen is wide enough. Each series can be read otherwise: open the options while you read.</source>
-        <translation>Quand l’écran est assez large. Chaque série peut se lire autrement&#xa0;: ouvrez les options pendant la lecture.</translation>
+        <translation>Quand l’écran est assez large. Chaque série peut se lire autrement : ouvrez les options pendant la lecture.</translation>
     </message>
     <message>
         <source>Back</source>
@@ -493,7 +498,7 @@
     <message>
         <source>%1: %2</source>
         <extracomment>%1 is &quot;Volume 3&quot; or &quot;Chapter 12&quot;, and %2 its own title.</extracomment>
-        <translation>%1&#xa0;: %2</translation>
+        <translation>%1 : %2</translation>
     </message>
     <message>
         <source>Volume %1</source>

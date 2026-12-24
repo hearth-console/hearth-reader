@@ -107,7 +107,7 @@ impl Teller {
             };
             if let Err(error) = &shelf.mark(&book.id, progress) {
                 warn!(%error, "the server does not know where the reader is");
-                if error.is_passing(&*shelf) {
+                if shelf.libraries().is_err() {
                     return self.end(has_heard, false);
                 }
                 if !is_final(error) {

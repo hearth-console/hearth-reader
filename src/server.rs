@@ -17,6 +17,7 @@ use ureq::http::Response;
 use ureq::http::header::CONTENT_TYPE;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, RequestBuilder, ResponseExt};
+use url::form_urlencoded::byte_serialize;
 
 use crate::notes::Notes;
 use crate::shelf::{Shelf, ShelfId};
@@ -84,16 +85,15 @@ impl fmt::Debug for Password {
 }
 
 impl Error {
-    /// Whether the server, or what stands before it, may answer otherwise later
-    /// whatever it was asked: it says nothing of a book.
+    /// Whether this says nothing of what was asked, but only of the server, or of
+    /// what stands before it.
     pub fn is_passing(&self) -> bool {
         match self {
-            Self::Unreachable(_) | Self::Untrusted(_) | Self::Refused | Self::Unknown => true,
-            Self::TooOld => false,
-            Self::Failed(error) => matches!(
-                error,
-                ureq::Error::StatusCode(429 | 502..=504) | ureq::Error::TooManyRedirects
-            ),
+            Self::Unreachable(_) | Self::Untrusted(_) => true,
+            Self::Refused | Self::Unknown | Self::TooOld => false,
+            Self::Failed(error) => {
+                matches!(error, ureq::Error::StatusCode(429 | 502..=504))
+            }
         }
     }
 }
@@ -178,6 +178,13 @@ pub struct Account {
 }
 
 impl Account {
+    /// What belongs to this reader is kept under it, and not for another: two
+    /// words, whatever the name holds.
+    pub fn reader(&self) -> String {
+        let name: String = byte_serialize(self.name.as_bytes()).collect();
+        format!("{} {name}", self.address)
+    }
+
     /// Where the server is, for the reader to see. The rest of the address of a
     /// catalogue may hold a key, when there is no name to open it.
     pub fn site(&self) -> &str {

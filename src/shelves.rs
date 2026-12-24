@@ -1,7 +1,6 @@
 //! The shelves that are there: that of the drives, and that of the server that
 //! is linked, if any.
 
-use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -11,6 +10,7 @@ use tracing::warn;
 use crate::backed::Backed;
 use crate::copies::{Copies, Store};
 use crate::drive::Drives;
+use crate::notes;
 use crate::server::{self, Account, Kind};
 use crate::shelf::{Error, Key, Result, Series, Shelf, ShelfId};
 use crate::state::DRIVES;
@@ -32,7 +32,7 @@ struct Linked {
 struct Server {
     id: ShelfId,
     kind: Kind,
-    /// Its address and the account: what belongs to a reader is not for another.
+    /// That of the reader, as [`Account::reader`] tells it.
     name: String,
     shelf: Arc<dyn Shelf>,
     copies: Option<Kept>,
@@ -81,7 +81,7 @@ impl Shelves {
         let mut linked = self.linked();
         let id = linked.next;
         linked.next += 1;
-        let name = format!("{} {}", account.address, account.name);
+        let name = account.reader();
         let open = || server::open(account, id, &self.places);
         let mut shelf = open()?;
         linked.close();
@@ -149,11 +149,7 @@ impl Shelves {
     /// Forgets the server, and removes what is kept of it.
     pub fn unlink(&self) -> io::Result<()> {
         self.linked().close();
-        let forgotten = match fs::remove_file(&self.places) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            forgotten => forgotten,
-        };
-        self.store.clear().and(forgotten)
+        self.store.clear().and(notes::discard(&self.places))
     }
 
     /// The copies of the books of this server.

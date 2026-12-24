@@ -229,9 +229,13 @@ Item {
         details: ""
         answers: {
             const mark = book.finished ? qsTr("Mark as unread") : qsTr("Mark as read");
-            const kept = book.copy !== undefined && book.copy !== "failed";
-            const keep = kept ? qsTr("Remove from this device") : qsTr("Keep on this device");
-            return root.reader.series.hasCopies ? [qsTr("Close"), mark, keep] : [qsTr("Close"), mark];
+            if (!root.reader.series.hasCopies)
+                return [qsTr("Close"), mark];
+            const keep = book.copy === undefined ? qsTr("Keep on this device") : qsTr("Remove from this device");
+            if (book.copy !== "failed")
+                return [qsTr("Close"), mark, keep];
+            //: To copy a book to this device, after it failed.
+            return [qsTr("Close"), mark, keep, qsTr("Try to keep it again")];
         }
     }
 

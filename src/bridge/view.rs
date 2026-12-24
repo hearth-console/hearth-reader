@@ -305,14 +305,14 @@ fn series(series: &Series) -> Described {
 }
 
 /// A book: its `series`, its `name`, its cover as that of a series, and how much
-/// of it is read, from 0 to 1.
+/// of it is read, from 0 to 1, which is not known without the count of its pages.
 fn book(book: &Book) -> Described {
     let cover = Shown::Cover(book.key.shelf, Cover::Book(book.key.id.clone()));
-    let last = book.pages.saturating_sub(1).max(1);
-    let read = if book.progress.is_started() {
-        (book.progress.page as f64 / last as f64).min(1.0)
-    } else {
-        0.0
+    let read = match book.pages.checked_sub(1) {
+        Some(last) if last > 0 && book.progress.is_started() => {
+            (book.progress.page as f64 / last as f64).min(1.0)
+        }
+        _ => 0.0,
     };
     Described::default()
         .text("series", &book.series_title)

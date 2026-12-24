@@ -212,6 +212,8 @@ pub enum Error {
     File(#[from] std::io::Error),
     #[error("the file is damaged: {0}")]
     Damaged(String),
+    #[error("the file is of a kind that cannot be read: {0}")]
+    Unsupported(String),
     #[error("it is not there any more")]
     Gone,
     #[error("nobody waits for it any more")]
@@ -224,7 +226,7 @@ impl Error {
     pub fn is_passing(&self, shelf: &dyn Shelf) -> bool {
         match self {
             Self::Server(error) => error.is_passing() || shelf.libraries().is_err(),
-            Self::Gone | Self::Damaged(_) => shelf.libraries().is_err(),
+            Self::Gone | Self::Damaged(_) | Self::Unsupported(_) => shelf.libraries().is_err(),
             Self::File(_) | Self::Unwanted => false,
         }
     }

@@ -1,12 +1,13 @@
-//! A book in a file: the pictures of a CBZ, or those of a directory.
+//! A book in a file: the pictures of a CBZ or a CBR, or those of a directory.
 
 use std::borrow::Cow;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use image::ImageReader;
 use quick_xml::events::Event;
+use rar_reader::Limits;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
@@ -14,12 +15,18 @@ use crate::naming;
 use crate::shelf::{self, Error, Flow, Pages, Result, Size};
 
 /// The extensions of the files that are books, in small letters.
-const BOOKS: [&str; 2] = ["cbz", "zip"];
+const BOOKS: [&str; 4] = ["cbz", "zip", "cbr", "rar"];
+/// The start of a RAR file. What a file is called does not tell: many CBR are
+/// ZIP files.
+const RAR: &[u8] = b"Rar!\x1a\x07";
 const PICTURES: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 /// What tells about a book, among its pictures.
 const ABOUT: &str = "comicinfo.xml";
 /// Larger than any page, in bytes: an archive may tell any size.
 const LARGEST_FILE: u64 = 256 << 20;
+/// How much of the file of a page is read for its size, in bytes: before it, there
+/// may be a preview, a profile and notes.
+const HEAD: u64 = 1 << 20;
 
 /// What a book tells about itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,12 +42,17 @@ pub struct Archive {
     inside: Inside,
     /// The names of its pictures, in order.
     pages: Vec<String>,
+    /// The name of what tells about it.
+    about: Option<String>,
 }
 
 enum Inside {
     Directory(PathBuf),
-    Zip(Box<ZipArchive<BufReader<Box<dyn Source>>>>),
+    Zip(Box<ZipArchive<Bytes>>),
+    Rar(Box<rar_reader::Archive<Bytes>>),
 }
+
+type Bytes = BufReader<Box<dyn Source>>;
 
 /// What a book is read from.
 pub trait Source: Read + Seek + Send {}
@@ -74,6 +86,39 @@ impl From<ZipError> for Error {
     }
 }
 
+impl From<rar_reader::Error> for Error {
+    fn from(error: rar_reader::Error) -> Self {
+        match error {
+            rar_reader::Error::Io(error) => Self::File(error),
+            rar_reader::Error::Unsupported(what) => Self::Unsupported(what.to_string()),
+            error => Self::Damaged(error.to_string()),
+        }
+    }
+}
+
+/// RAR files from Windows may have its separator.
+fn path_of(entry: &rar_reader::Entry) -> String {
+    entry.name.replace('\\', "/")
+}
+
+/// Takes the start of a file, and fails after it.
+struct Start {
+    bytes: Vec<u8>,
+    most: usize,
+}
+
+impl Write for Start {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = bytes.len().min(self.most - self.bytes.len());
+        self.bytes.extend_from_slice(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Archive {
     pub fn open(path: &Path) -> Result<Self> {
         let (inside, names) = if path.is_dir() {
@@ -95,16 +140,45 @@ impl Archive {
     /// The book that this file holds.
     pub fn of(file: impl Source + 'static) -> Result<Self> {
         let file: Box<dyn Source> = Box::new(file);
-        let archive = ZipArchive::new(BufReader::new(file))?;
+        let mut file = BufReader::new(file);
+        let mut start = Vec::new();
+        file.by_ref()
+            .take(RAR.len() as u64)
+            .read_to_end(&mut start)?;
+        file.rewind()?;
+        if start == RAR {
+            return Self::of_rar(file);
+        }
+        let archive = ZipArchive::new(file)?;
         let names = archive.file_names().flatten().map(Cow::into_owned);
         let names = names.collect();
         Ok(Self::new(Inside::Zip(Box::new(archive)), names))
     }
 
+    fn of_rar(file: Bytes) -> Result<Self> {
+        let mut limits = Limits::default();
+        limits.max_entry_size = LARGEST_FILE;
+        // A page may be read as many times as the reader wants.
+        limits.max_total_size = u64::MAX;
+        let archive = rar_reader::Archive::with_limits(file, limits)?;
+        let files = archive.entries().iter().filter(|entry| entry.is_file());
+        let names = files.map(path_of).collect();
+        Ok(Self::new(Inside::Rar(Box::new(archive)), names))
+    }
+
     fn new(inside: Inside, mut pages: Vec<String>) -> Self {
+        let is_about = |name: &&String| {
+            let last = name.rsplit('/').next();
+            last.is_some_and(|last| last.eq_ignore_ascii_case(ABOUT))
+        };
+        let about = pages.iter().find(is_about).cloned();
         pages.retain(|name| is_picture(Path::new(name)) && !name.split('/').any(is_hidden));
         pages.sort_by(|a, b| naming::order(a, b));
-        Self { inside, pages }
+        Self {
+            inside,
+            pages,
+            about,
+        }
     }
 
     /// What it shows before its first picture is read.
@@ -134,58 +208,55 @@ impl Archive {
     /// The file of the picture of a page.
     pub fn page(&mut self, index: usize) -> Result<Vec<u8>> {
         let name = self.pages.get(index).ok_or(Error::Gone)?.clone();
-        self.read(&name)
+        self.read(&name, LARGEST_FILE)
     }
 
     /// The size of each page, from the start of its file.
     fn sizes(&mut self) -> Vec<Option<Size>> {
-        let sizes = self.pages.iter().map(|name| match &mut self.inside {
-            Inside::Directory(directory) => size(File::open(directory.join(name)).ok()?),
-            Inside::Zip(archive) => size(archive.by_name(name).ok()?),
-        });
+        let pages = self.pages.clone();
+        let sizes = pages.iter().map(|name| size(&self.read(name, HEAD).ok()?));
         sizes.collect()
     }
 
     /// What the book tells about itself; nothing when it does not.
     pub fn about(&mut self) -> Result<About> {
-        let name = match &self.inside {
-            Inside::Directory(_) => None,
-            Inside::Zip(archive) => archive
-                .file_names()
-                .flatten()
-                .find(|name| {
-                    let name = name.rsplit('/').next().unwrap_or(name);
-                    name.eq_ignore_ascii_case(ABOUT)
-                })
-                .map(Cow::into_owned),
-        };
-        match name {
-            Some(name) => Ok(about(&self.read(&name)?)),
+        match self.about.clone() {
+            Some(name) => Ok(about(&self.read(&name, LARGEST_FILE)?)),
             None => Ok(About::default()),
         }
     }
 
-    fn read(&mut self, name: &str) -> Result<Vec<u8>> {
+    /// Reads a file of the book, up to this many bytes.
+    fn read(&mut self, name: &str, most: u64) -> Result<Vec<u8>> {
         let mut content = Vec::new();
         match &mut self.inside {
             Inside::Directory(directory) => File::open(directory.join(name))?
-                .take(LARGEST_FILE)
+                .take(most)
                 .read_to_end(&mut content)?,
             Inside::Zip(archive) => archive
                 .by_name(name)?
-                .take(LARGEST_FILE)
+                .take(most)
                 .read_to_end(&mut content)?,
+            Inside::Rar(archive) => {
+                let mut entries = archive.entries().iter();
+                let index = entries.position(|entry| path_of(entry) == name);
+                let mut start = Start {
+                    bytes: Vec::new(),
+                    most: usize::try_from(most).unwrap_or(usize::MAX),
+                };
+                let done = archive.extract(index.ok_or(Error::Gone)?, &mut start);
+                if start.bytes.len() < start.most {
+                    done?;
+                }
+                return Ok(start.bytes);
+            }
         };
         Ok(content)
     }
 }
 
 /// `None` when it cannot be read: the page then tells when it is shown.
-fn size(file: impl Read) -> Option<Size> {
-    /// Before it, a file may have a preview, a profile and notes.
-    const HEAD: u64 = 1 << 20;
-    let mut head = Vec::new();
-    file.take(HEAD).read_to_end(&mut head).ok()?;
+fn size(head: &[u8]) -> Option<Size> {
     let reader = ImageReader::new(io::Cursor::new(head)).with_guessed_format();
     let (width, height) = reader.ok()?.into_dimensions().ok()?;
     Size::new(width, height)
@@ -264,5 +335,66 @@ mod tests {
         assert_eq!(about(xml), expected);
         assert_eq!(about(b"<ComicInfo><Summary>Cut"), About::default());
         assert_eq!(about(b"\xff\xfe"), About::default());
+    }
+
+    /// A RAR 4 file that holds these files, not compressed.
+    fn rar(files: &[(&str, &[u8])]) -> std::result::Result<Vec<u8>, std::num::TryFromIntError> {
+        let block = |start: Vec<u8>| {
+            let check = crc32(&start).to_le_bytes();
+            [check[..2].to_vec(), start].concat()
+        };
+        let mut rar = [RAR, b"\0"].concat();
+        rar.extend(block(vec![0x73, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0]));
+        for (name, content) in files {
+            let length = u32::try_from(content.len())?.to_le_bytes();
+            let mut start = vec![0x74, 0, 0x80];
+            start.extend(u16::try_from(32 + name.len())?.to_le_bytes());
+            start.extend([length, length].concat());
+            // From Unix.
+            start.push(3);
+            start.extend(crc32(content).to_le_bytes());
+            // When, the version, and that it is not compressed.
+            start.extend([0, 0, 0x21, 0, 29, 0x30]);
+            start.extend(u16::try_from(name.len())?.to_le_bytes());
+            start.extend([0; 4]);
+            start.extend(name.as_bytes());
+            rar.extend(block(start));
+            rar.extend(*content);
+        }
+        Ok(rar)
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(u32::MAX, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+            })
+        })
+    }
+
+    #[test]
+    fn a_cbr_is_read_as_a_cbz_is() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let picture = |width| -> image::ImageResult<Vec<u8>> {
+            let mut file = io::Cursor::new(Vec::new());
+            image::GrayImage::new(width, 30).write_to(&mut file, image::ImageFormat::Png)?;
+            Ok(file.into_inner())
+        };
+        let (first, second) = (picture(10)?, picture(20)?);
+        let about = b"<ComicInfo><Manga>YesAndRightToLeft</Manga></ComicInfo>";
+        let files: [(&str, &[u8]); 4] = [
+            ("Blake\\p10.png", &second),
+            ("Blake\\p2.png", &first),
+            ("Blake\\cut.png", b"not a picture"),
+            ("ComicInfo.xml", about),
+        ];
+        let mut book = Archive::of(io::Cursor::new(rar(&files)?))?;
+        let pages = book.describe()?;
+        let sizes = [None, Size::new(10, 30), Size::new(20, 30)];
+        assert_eq!(pages.sizes, sizes);
+        assert_eq!(pages.flow, Some(Flow::RightToLeft));
+        assert_eq!(book.page(1)?, first);
+        assert_eq!(book.page(2)?, second);
+        assert_eq!(book.read("Blake/p2.png", 8)?, first[..8]);
+        Ok(())
     }
 }

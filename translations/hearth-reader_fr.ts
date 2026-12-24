@@ -334,6 +334,10 @@
         <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
         <translation>Supprimer le téléchargement de «&#xa0;%1&#xa0;»&#xa0;?</translation>
     </message>
+    <message>
+        <source>Its file is protected, or of a kind that is not supported. Convert it to CBZ on a computer.</source>
+        <translation>Son fichier est protégé, ou d’un type non pris en charge. Convertissez-le en CBZ sur un ordinateur.</translation>
+    </message>
 </context>
 <context>
     <name>NoticeRow</name>

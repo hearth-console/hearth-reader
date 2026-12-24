@@ -47,6 +47,7 @@ jiff = { version = "0.2", default-features = false, features = ["serde", "std"] 
 # The bytes that ureq logs at the trace level hold the reader's password.
 log = { version = "0.4", features = ["max_level_debug"] }
 quick-xml = "0.43"
+rar-reader = "0.1"
 rustix = { version = "1", default-features = false, features = ["event", "fs", "std"] }
 rustls = { version = "0.23", default-features = false }
 serde = { version = "1", features = ["derive"] }

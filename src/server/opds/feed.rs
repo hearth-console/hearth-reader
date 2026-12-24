@@ -15,12 +15,16 @@ const THUMBNAIL: &str = "http://opds-spec.org/image/thumbnail";
 const ACQUISITION: &str = "http://opds-spec.org/acquisition";
 const OPEN_ACCESS: &str = "http://opds-spec.org/acquisition/open-access";
 const STREAM: &str = "http://vaemendis.net/opds-pse/stream";
-/// The types of a CBZ, as servers write them.
-const BOOKS: [&str; 4] = [
+/// The types of a CBZ and of a CBR, as servers write them.
+const BOOKS: [&str; 8] = [
     "application/vnd.comicbook+zip",
     "application/x-cbz",
     "application/x-zip-compressed",
     "application/zip",
+    "application/vnd.comicbook-rar",
+    "application/x-cbr",
+    "application/x-rar-compressed",
+    "application/vnd.rar",
 ];
 
 /// More pages than any book, and elements within one another than any feed.
@@ -129,7 +133,8 @@ impl Link {
 
     fn is_book(&self, url: &Url) -> bool {
         let kind = self.kind.split(';').next().unwrap_or_default().trim();
-        BOOKS.contains(&kind) || url.path().to_ascii_lowercase().ends_with(".cbz")
+        let path = url.path().to_ascii_lowercase();
+        BOOKS.contains(&kind) || path.ends_with(".cbz") || path.ends_with(".cbr")
     }
 }
 

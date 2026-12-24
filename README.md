@@ -35,8 +35,8 @@ It is made for [Hearth](https://github.com/hearth-console/hearth), a console sys
 
 | Stage | What |
 |---|---|
-| **Works today** | CBZ files on drives, Komga, Kavita, OPDS catalogues, search, reading a server's books without a connection |
-| **Next** | CBR and CB7 files, installing it from Hearth |
+| **Works today** | CBZ and CBR files on drives, Komga, Kavita, OPDS catalogues, search, reading a server's books without a connection |
+| **Next** | PDF files, Jellyfin, installing it from Hearth |
 
 It is tested on computers without a graphics card, and has not been tried on a real television or tablet yet.
 

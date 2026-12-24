@@ -273,6 +273,13 @@ Item {
     }
 
     Question {
+        about: Reading.Unsupported
+        title: qsTr("This book cannot be opened")
+        details: qsTr("Its file is protected, or of a kind that is not supported. Convert it to CBZ on a computer.")
+        answers: [qsTr("Close")]
+    }
+
+    Question {
         about: Reading.Unreachable
         title: qsTr("The comic server isn't answering.")
         details: qsTr("Check that it is turned on, and on the same network.")

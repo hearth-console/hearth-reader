@@ -218,6 +218,7 @@ pub enum Copies {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unreadable {
     Damaged,
+    Unsupported,
     Unreachable,
     Failed,
 }
@@ -654,6 +655,7 @@ impl State {
                 self.end_opening(book);
                 return self.ask(Dialog::Unreadable(match error {
                     shelf::Error::Damaged(_) => Unreadable::Damaged,
+                    shelf::Error::Unsupported(_) => Unreadable::Unsupported,
                     shelf::Error::Server(server::Error::Unreachable(_)) => Unreadable::Unreachable,
                     _ => Unreadable::Failed,
                 }));

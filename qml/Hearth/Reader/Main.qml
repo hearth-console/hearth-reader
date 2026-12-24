@@ -212,7 +212,11 @@ Item {
     Question {
         about: Reading.SigningOut
         title: qsTr("Sign out of your server?")
-        details: qsTr("Your comics stay there, and your place in each of them too. Those kept on this device are removed from it.")
+        details: {
+            if (root.reader.settings.isToldPlaces)
+                return qsTr("Your comics stay there, and your place in each of them too. Those kept on this device are removed from it.");
+            return qsTr("Your comics stay there. Your place in each of them, and those kept on this device, are removed from it.");
+        }
         answers: [qsTr("Cancel"), qsTr("Sign out")]
     }
 

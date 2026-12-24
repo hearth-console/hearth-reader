@@ -23,6 +23,10 @@ const BOOKS: [&str; 4] = [
     "application/zip",
 ];
 
+/// More pages than any book, and elements within one another than any feed.
+const MOST_PAGES: usize = 20_000;
+const DEEPEST: usize = 64;
+
 /// An address with names between braces, for something else to take their place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Template {
@@ -201,6 +205,9 @@ impl Feed {
                 text.clear();
             }
             if !is_empty {
+                if within.len() == DEEPEST {
+                    return None;
+                }
                 within.push(name);
             }
         }
@@ -232,7 +239,7 @@ impl Feed {
 impl Entry {
     fn learn(&mut self, link: Link, base: &Url) {
         if link.relation == STREAM {
-            let count = link.count.filter(|count| *count > 0);
+            let count = link.count.filter(|count| (1..=MOST_PAGES).contains(count));
             self.stream = count.map(|count| Stream {
                 pages: Template {
                     base: base.clone(),
@@ -327,6 +334,18 @@ mod tests {
             _ => String::new(),
         });
         assert_eq!(page, Some(base.join("/pages/4?width=")?));
+        Ok(())
+    }
+
+    #[test]
+    fn a_feed_cannot_ask_for_all_the_memory() -> TestResult {
+        let base = Url::parse("http://comics.home")?;
+        let book = r#"<feed><entry><link rel="http://vaemendis.net/opds-pse/stream"
+            href="/{pageNumber}" count="100000000000000"/></entry></feed>"#;
+        let feed = Feed::read(book.as_bytes(), &base).ok_or("not a feed")?;
+        assert_eq!(feed.entries, []);
+        let deep = format!("<feed>{}", "<a>".repeat(1000));
+        assert_eq!(Feed::read(deep.as_bytes(), &base), None);
         Ok(())
     }
 

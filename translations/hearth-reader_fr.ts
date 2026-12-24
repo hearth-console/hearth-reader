@@ -285,6 +285,10 @@
         <source>Keep on this device</source>
         <translation>Garder sur l’appareil</translation>
     </message>
+    <message>
+        <source>Your comics stay there. Your place in each of them, and those kept on this device, are removed from it.</source>
+        <translation>Vos BD y restent. La page où vous en êtes dans chacune, et celles gardées sur cet appareil, en sont retirées.</translation>
+    </message>
 </context>
 <context>
     <name>NoticeRow</name>
@@ -310,7 +314,7 @@
     </message>
     <message>
         <source>Plug in a USB drive with your comics, or link your Komga, Kavita or OPDS server.</source>
-        <translation>Branchez une clé USB avec vos BD et vos mangas, ou reliez votre serveur Komga, Kavita ou OPDS.</translation>
+        <translation>Branchez une clé USB avec vos BD, ou reliez votre serveur Komga, Kavita ou OPDS.</translation>
     </message>
 </context>
 <context>
@@ -428,6 +432,10 @@
     <message>
         <source>Choose</source>
         <translation>Choisir</translation>
+    </message>
+    <message>
+        <source>There is not enough space on this device for the rest.</source>
+        <translation>Il n’y a pas assez de place sur cet appareil pour la suite.</translation>
     </message>
 </context>
 <context>

@@ -10,8 +10,9 @@
 
 mod feed;
 
-use std::collections::{HashMap, VecDeque};
-use std::io::{self, Seek, SeekFrom};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{self, Read, Seek, Write};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -19,11 +20,14 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use ureq::http::Response;
-use ureq::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
+use ureq::http::header::{AUTHORIZATION, CONTENT_RANGE, RANGE, WWW_AUTHENTICATE};
 use ureq::{Agent, Body, ResponseExt};
 use url::Url;
 
-use super::{ANSWER_WITHIN, Account, Error, Found, Kind, Result, Site, agent, answered, bytes};
+use super::{
+    ANSWER_WITHIN, Account, Error, Found, Kind, LARGEST_ANSWER, MOST_REDIRECTS, Result, agent,
+    answered, bytes,
+};
 use crate::archive::Archive;
 use crate::files;
 use crate::naming::Name;
@@ -37,22 +41,30 @@ use feed::{Entry, Feed, Search};
 const USUAL: &str = "opds";
 /// How many books or series a row of the home screen shows at most.
 const ROW: usize = 20;
-/// How many of the series under way the home screen asks for.
+/// With more entries, the first feed is a list to choose from, and not a row
+/// for each.
+const MOST_LIBRARIES: usize = 15;
+/// How many series under way the home screen asks the server for.
 const MOST_STARTED: usize = 10;
-/// How many parts of a feed are read for one series: a feed could lead to
-/// itself.
+/// How many parts of a feed are read: one could lead to itself.
 const MOST_PARTS: usize = 100;
+/// In bytes: thousands of books.
+const LARGEST_FEED: u64 = 8 << 20;
 /// How far below a feed its cover is looked for.
 const DEEPEST_COVER: usize = 3;
 /// Wider than any screen, in pixels.
 const WIDEST: &str = "3840";
 /// How many books are held in their files: that which is read, and that which is
-/// copied.
+/// opened next.
 const MOST_FILES: usize = 2;
 /// The largest file of a book, in bytes.
 const LARGEST_FILE: u64 = 4 << 30;
-/// How long such a file may take.
-const FILE_WITHIN: Duration = Duration::from_secs(60 * 60);
+/// How much of a file is asked for at once, in bytes.
+const PIECE: u64 = 4 << 20;
+/// How many times a piece is asked for.
+const TRIES: usize = 3;
+/// How long a file may take from a server that does not give it by pieces.
+const FILE_WITHIN: Duration = Duration::from_hours(1);
 
 /// Reads the feeds of a catalogue. Its calls block.
 struct Client {
@@ -71,9 +83,17 @@ impl Client {
         })
     }
 
-    fn ask(&self, url: &Url, within: Duration) -> Result<Response<Body>> {
+    fn ask(
+        &self,
+        url: &Url,
+        within: Duration,
+        range: Option<Range<u64>>,
+    ) -> Result<Response<Body>> {
         let request = self.agent.get(url.as_str());
-        let request = request.config().timeout_global(Some(within)).build();
+        let mut request = request.config().timeout_global(Some(within)).build();
+        if let Some(Range { start, end }) = range {
+            request = request.header(RANGE, format!("bytes={start}-{}", end - 1));
+        }
         // A feed may lead to other servers, which are not told the password.
         let answer = match &self.key {
             Some(key) if url.origin() == self.root.origin() => {
@@ -85,67 +105,124 @@ impl Client {
     }
 
     fn bytes(&self, url: &Url) -> Result<Vec<u8>> {
-        bytes(self.ask(url, ANSWER_WITHIN)?)
+        bytes(self.ask(url, ANSWER_WITHIN, None)?, LARGEST_ANSWER)
     }
 
     fn feed(&self, url: &Url) -> Result<Feed> {
-        Feed::read(&self.bytes(url)?, url).ok_or(Error::Unknown)
+        let answer = self.ask(url, ANSWER_WITHIN, None)?;
+        Feed::read(&bytes(answer, LARGEST_FEED)?, url).ok_or(Error::Unknown)
+    }
+
+    /// The bytes of a file from `start`, and whether they are the last; `None`
+    /// when the server only gives it whole.
+    fn piece(&self, url: &Url, start: u64) -> Result<Option<(Vec<u8>, bool)>> {
+        let range = start..start + PIECE;
+        let answer = match self.ask(url, ANSWER_WITHIN, Some(range)) {
+            // There is nothing after the last piece.
+            Err(Error::Failed(ureq::Error::StatusCode(416))) if start > 0 => {
+                return Ok(Some((Vec::new(), true)));
+            }
+            answer => answer?,
+        };
+        if answer.status() != 206 {
+            return Ok(None);
+        }
+        let range = answer.headers().get(CONTENT_RANGE);
+        let range = range.and_then(|it| it.to_str().ok()?.rsplit_once('/'));
+        let length: Option<u64> = range.and_then(|(_, length)| length.parse().ok());
+        let piece = bytes(answer, PIECE)?;
+        let is_last = length.is_some_and(|length| start + piece.len() as u64 >= length);
+        Ok(Some((piece, is_last)))
     }
 }
 
-fn places_to_look(address: &str) -> [String; 2] {
-    [address.to_owned(), format!("{address}/{USUAL}")]
+/// What an address leads to.
+enum Way {
+    Feed(String),
+    /// It asks for a name and a password there.
+    Closed(String),
+}
+
+/// Looks at the address that the reader typed, and where most servers have their
+/// catalogue below it.
+fn ways(typed: &str) -> impl Iterator<Item = Result<Way>> {
+    let places = [typed.to_owned(), format!("{typed}/{USUAL}")];
+    let is_safe = typed.starts_with("https:");
+    places
+        .into_iter()
+        .filter_map(move |place| look(&place, is_safe).transpose())
+}
+
+/// Only leads to a safe address if it `is_safe` itself: a password could follow.
+fn look(address: &str, is_safe: bool) -> Result<Option<Way>> {
+    let request = agent(MOST_REDIRECTS).get(address);
+    let request = request.config().http_status_as_error(false).build();
+    let answer = request.call()?;
+    let end = answer.get_uri().to_string();
+    if is_safe && !end.starts_with("https:") {
+        return Ok(None);
+    }
+    if answer.status() == 401 {
+        let mut asked = answer.headers().get_all(WWW_AUTHENTICATE).iter();
+        let is_basic = asked.any(|it| it.as_bytes().to_ascii_lowercase().starts_with(b"basic"));
+        return Ok(is_basic.then_some(Way::Closed(end)));
+    }
+    if !answer.status().is_success() {
+        return Ok(None);
+    }
+    let Ok(url) = Url::parse(&end) else {
+        return Ok(None);
+    };
+    let feed = Feed::read(&bytes(answer, LARGEST_FEED)?, &url);
+    Ok(feed.map(|_| Way::Feed(end)))
 }
 
 /// What is there if it is a catalogue, or may be one behind a password.
-pub(super) fn answers(site: &Site) -> Result<Option<Found>> {
-    let mut is_closed = false;
-    for address in places_to_look(&site.address) {
-        let request = site.agent.get(&address);
-        let request = request.config().http_status_as_error(false).build();
-        let answer = request.call()?;
-        let end = answer.get_uri().to_string();
-        // The password must not leave a safe address for one that is not.
-        if site.address.starts_with("https:") && !end.starts_with("https:") {
-            continue;
-        }
-        if answer.status() == 401 {
-            let mut asked = answer.headers().get_all(WWW_AUTHENTICATE).iter();
-            is_closed |= asked.any(|it| it.as_bytes().to_ascii_lowercase().starts_with(b"basic"));
-        } else if answer.status().is_success()
-            && let Ok(url) = Url::parse(&end)
-            && Feed::read(&bytes(answer)?, &url).is_some()
-        {
-            return Ok(Some(Found {
-                kind: Kind::Opds,
-                address: end,
-                is_open: true,
-            }));
+pub(super) fn answers(typed: &str) -> Result<Option<Found>> {
+    let mut closed = None;
+    for way in ways(typed) {
+        match way? {
+            Way::Feed(address) => {
+                return Ok(Some(Found {
+                    kind: Kind::Opds,
+                    address,
+                    is_open: true,
+                }));
+            }
+            // Which one is the catalogue is only known with the password.
+            Way::Closed(_) => {
+                closed = Some(Found {
+                    kind: Kind::Opds,
+                    address: typed.to_owned(),
+                    is_open: false,
+                });
+            }
         }
     }
-    Ok(is_closed.then(|| Found {
-        kind: Kind::Opds,
-        address: site.address.clone(),
-        is_open: false,
-    }))
+    Ok(closed)
 }
 
-/// Where the catalogue is, and what opens it.
-pub(super) fn sign_in(address: &str, name: &str, password: &str) -> Result<(String, String)> {
-    let key = if name.is_empty() {
-        String::new()
-    } else {
-        STANDARD.encode(format!("{name}:{password}"))
-    };
-    for address in places_to_look(address) {
+/// Where the catalogue is, and what opens it. The password only goes where it is
+/// asked for, and not to what leads there.
+pub(super) fn sign_in(found: &Found, name: &str, password: &str) -> Result<(String, String)> {
+    if found.is_open {
+        return Ok((found.address.clone(), String::new()));
+    }
+    let key = STANDARD.encode(format!("{name}:{password}"));
+    let mut failure = Error::Unknown;
+    for way in ways(&found.address) {
+        let Way::Closed(address) = way? else {
+            continue;
+        };
         let client = Client::new(&address, &key)?;
         match client.feed(&client.root) {
             Ok(_) => return Ok((address, key)),
+            Err(error @ Error::Refused) => failure = error,
             Err(Error::Unknown | Error::Failed(_)) => {}
             Err(error) => return Err(error),
         }
     }
-    Err(Error::Unknown)
+    Err(failure)
 }
 
 /// Where a series or a book was found: a feed, or one of its entries.
@@ -251,7 +328,11 @@ impl Opds {
 
     /// The feed, with all its parts.
     fn whole(&self, url: &Url) -> Result<Feed> {
-        let mut feed = self.client.feed(url)?;
+        self.complete(self.client.feed(url)?)
+    }
+
+    /// Adds its other parts to the first one.
+    fn complete(&self, mut feed: Feed) -> Result<Feed> {
         for _ in 1..MOST_PARTS {
             let Some(next) = feed.next.take() else {
                 break;
@@ -329,6 +410,31 @@ impl Opds {
         }
     }
 
+    /// The books of a feed, as those of a series.
+    fn describe(&self, id: &str, url: &Url, feed: Feed) -> Details {
+        let authors = feed.authors();
+        let series = Series {
+            key: self.key(id.to_owned()),
+            title: feed.title,
+            unread: None,
+        };
+        let books = feed.entries.into_iter().filter(Entry::is_book);
+        let books = books.map(|entry| {
+            let spot = Spot {
+                feed: url.clone(),
+                entry: Some(entry.id.clone()),
+            };
+            self.book(&series, spot.id(), entry)
+        });
+        Details {
+            books: books.collect(),
+            series,
+            authors,
+            summary: String::new(),
+            flow: None,
+        }
+    }
+
     /// The book that has this id, and the id of its series.
     fn find(&self, id: &str) -> shelf::Result<(String, Entry)> {
         if let Some(seen) = lock(&self.seen).get(id) {
@@ -374,20 +480,58 @@ impl Opds {
         if let Some(archive) = &mut *file {
             return act(archive);
         }
-        act(file.insert(self.download(url)?))
+        act(file.insert(self.download(id, url)?))
     }
 
-    fn download(&self, url: &Url) -> shelf::Result<Archive> {
+    fn download(&self, id: &str, url: &Url) -> shelf::Result<Archive> {
         let directory = files::cache().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         std::fs::create_dir_all(&directory)?;
         // It has no name, and goes away with the application.
         let mut file = tempfile::tempfile_in(directory)?;
-        let mut answer = self.client.ask(url, FILE_WITHIN)?;
+        let mut there = 0;
+        while let Some((piece, is_last)) = self.piece_again(url, there)? {
+            self.is_awaited(id)?;
+            file.write_all(&piece)?;
+            there += piece.len() as u64;
+            if is_last || piece.is_empty() {
+                return Archive::of(file);
+            }
+            if there > LARGEST_FILE {
+                return Err(shelf::Error::Damaged("it is too large".to_owned()));
+            }
+        }
+        file.set_len(0)?;
+        file.rewind()?;
+        let mut answer = self.client.ask(url, FILE_WITHIN, None)?;
         let body = answer.body_mut().with_config().limit(LARGEST_FILE);
-        io::copy(&mut body.reader(), &mut file)
-            .map_err(|error| Error::from(ureq::Error::from(error)))?;
-        file.seek(SeekFrom::Start(0))?;
-        Archive::of(file)
+        let mut body = body.reader();
+        let mut some = vec![0; 1 << 16];
+        loop {
+            self.is_awaited(id)?;
+            let count = body.read(&mut some).map_err(ureq::Error::from);
+            match count.map_err(Error::from)? {
+                0 => return Archive::of(file),
+                count => file.write_all(&some[..count])?,
+            }
+        }
+    }
+
+    /// The same as [`Client::piece`], through the short absences of a server.
+    fn piece_again(&self, url: &Url, start: u64) -> Result<Option<(Vec<u8>, bool)>> {
+        for _ in 1..TRIES {
+            match self.client.piece(url, start) {
+                Err(Error::Unreachable(_)) if start > 0 => {}
+                answer => return answer,
+            }
+        }
+        self.client.piece(url, start)
+    }
+
+    /// Fails once nobody waits for the file of this book any more.
+    fn is_awaited(&self, id: &str) -> shelf::Result<()> {
+        let files = lock(&self.files);
+        let is_awaited = files.iter().any(|(book, _)| book == id);
+        is_awaited.then_some(()).ok_or(shelf::Error::Gone)
     }
 
     /// The address of the cover of a feed: that of the first of its entries that
@@ -411,15 +555,15 @@ impl Shelf for Opds {
     fn libraries(&self) -> shelf::Result<Vec<Library>> {
         let root = &self.client.root;
         let feed = self.whole(root)?;
-        let mut libraries = Vec::new();
-        if feed.entries.iter().any(Entry::is_book) {
-            libraries.push(Library {
+        let is_list = feed.entries.len() > MOST_LIBRARIES;
+        if is_list || feed.entries.iter().any(Entry::is_book) {
+            return Ok(vec![Library {
                 id: Spot::feed(root).id(),
                 name: feed.title,
-            });
+            }]);
         }
-        let feeds = feed.entries.into_iter().filter(|entry| !entry.is_book());
-        libraries.extend(feeds.filter_map(|entry| {
+        let mut libraries = Vec::new();
+        libraries.extend(feed.entries.into_iter().filter_map(|entry| {
             Some(Library {
                 id: Spot::feed(&entry.feed?).id(),
                 name: entry.title,
@@ -439,13 +583,17 @@ impl Shelf for Opds {
         };
         places.sort_by_key(|place| std::cmp::Reverse(place.progress.at));
         let mut all: Vec<Details> = Vec::new();
+        let mut asked = HashSet::new();
         for place in places {
-            if all.len() == MOST_STARTED {
-                break;
-            }
-            if all.iter().any(|it| it.series.key.id == place.series) {
+            // What is alone has nothing after it to go on with.
+            if place.series == place.book {
+                all.push(self.alone(&place.book, place.entry));
                 continue;
             }
+            if asked.contains(&place.series) || asked.len() == MOST_STARTED {
+                continue;
+            }
+            asked.insert(place.series.clone());
             all.push(match self.details(&place.series) {
                 Err(error @ shelf::Error::Server(Error::Unreachable(_) | Error::Refused)) => {
                     return Err(error);
@@ -476,12 +624,13 @@ impl Shelf for Opds {
             known.ok_or(shelf::Error::Gone)?
         };
         let listed = self.client.feed(&url)?;
-        let more = listed.next.is_some();
-        if let Some(next) = listed.next {
-            lock(&self.parts).insert((feed, part + 1), next);
+        let next = listed.next.filter(|_| part + 1 < MOST_PARTS);
+        let more = next.is_some();
+        if let Some(next) = next {
+            lock(&self.parts).insert((feed.clone(), part + 1), next);
         }
         Ok(Part {
-            series: self.series(&url, listed.entries),
+            series: self.series(&feed, listed.entries),
             more,
         })
     }
@@ -515,7 +664,8 @@ impl Shelf for Opds {
         if first.entries.iter().any(|entry| !entry.is_book()) {
             return Ok(Inside::Series(first.title));
         }
-        self.details(id).map(Inside::Books)
+        let whole = self.complete(first)?;
+        Ok(Inside::Books(self.describe(id, &spot.feed, whole)))
     }
 
     fn details(&self, id: &str) -> shelf::Result<Details> {
@@ -523,28 +673,8 @@ impl Shelf for Opds {
         if spot.entry.is_some() {
             return Ok(self.alone(id, self.find(id)?.1));
         }
-        let feed = self.whole(&spot.feed)?;
-        let authors = feed.authors();
-        let series = Series {
-            key: self.key(id.to_owned()),
-            title: feed.title,
-            unread: None,
-        };
-        let books = feed.entries.into_iter().filter(Entry::is_book);
-        let books = books.map(|entry| {
-            let spot = Spot {
-                feed: spot.feed.clone(),
-                entry: Some(entry.id.clone()),
-            };
-            self.book(&series, spot.id(), entry)
-        });
-        Ok(Details {
-            books: books.collect(),
-            series,
-            authors,
-            summary: String::new(),
-            flow: None,
-        })
+        let whole = self.whole(&spot.feed)?;
+        Ok(self.describe(id, &spot.feed, whole))
     }
 
     fn pages(&self, book: &str) -> shelf::Result<Pages> {
@@ -595,6 +725,10 @@ impl Shelf for Opds {
             progress,
         };
         Ok(lock(&self.places).keep(&note, place)?)
+    }
+
+    fn close(&self) {
+        lock(&self.files).clear();
     }
 }
 

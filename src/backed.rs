@@ -31,7 +31,8 @@ impl Backed {
         }
     }
 
-    /// What the server says, or else what is here when it does not answer.
+    /// What the server says, or else what is here: something else may answer in its
+    /// place, or it may not have it any more.
     fn ask<T>(
         &self,
         ask: impl FnOnce(&dyn Shelf) -> Result<T>,
@@ -43,8 +44,9 @@ impl Backed {
             return Ok(here);
         }
         match ask(&*self.server) {
-            Err(error @ Error::Server(server::Error::Unreachable(_))) => {
-                *away() = Some(Instant::now());
+            Err(error) => {
+                let is_away = matches!(error, Error::Server(server::Error::Unreachable(_)));
+                *away() = is_away.then(Instant::now);
                 here(&self.copies).ok_or(error)
             }
             answer => {
@@ -83,17 +85,22 @@ impl Shelf for Backed {
     }
 
     fn details(&self, series: &str) -> Result<Details> {
-        self.ask(
+        let details = self.ask(
             |server| server.details(series),
             |copies| copies.details(series),
-        )
+        );
+        details.map(|details| self.copies.complete(details))
     }
 
     fn open(&self, series: &str) -> Result<Inside> {
-        self.ask(
+        let inside = self.ask(
             |server| server.open(series),
             |copies| copies.details(series).map(Inside::Books),
-        )
+        )?;
+        Ok(match inside {
+            Inside::Books(details) => Inside::Books(self.copies.complete(details)),
+            other => other,
+        })
     }
 
     fn pages(&self, book: &str) -> Result<Pages> {
@@ -119,5 +126,9 @@ impl Shelf for Backed {
 
     fn mark(&self, book: &str, progress: Progress) -> Result<()> {
         self.server.mark(book, progress)
+    }
+
+    fn close(&self) {
+        self.server.close();
     }
 }

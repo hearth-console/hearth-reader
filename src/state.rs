@@ -76,6 +76,8 @@ pub enum Order {
     Copy(Details, Vec<shelf::Key>),
     /// Remove these books of a series from it.
     Uncopy(shelf::Key, Vec<shelf::Key>),
+    /// Remove all those of this series, whether they are there yet or not.
+    UncopySeries(shelf::Key),
     /// Keep what the reader chose for this series.
     Habit(shelf::Key, Habit),
     Keep(Preferences),
@@ -168,7 +170,8 @@ pub struct SeriesPage {
 impl SeriesPage {
     /// Whether its books come from a server, and can be kept on this device.
     pub fn has_copies(&self) -> bool {
-        self.series.key.shelf != DRIVES && self.details.is_some()
+        let details = self.details.as_ref();
+        self.series.key.shelf != DRIVES && details.is_some_and(|it| !it.books.is_empty())
     }
 }
 
@@ -468,14 +471,15 @@ impl State {
         part: usize,
         result: shelf::Result<Part>,
     ) {
-        let Some(grid) = self.grids.last_mut() else {
+        // One that is under others is seen again.
+        let awaits = |grid: &&mut Grid| {
+            let is_same = matches!(&grid.subject, Subject::Library(of, Library { id, .. })
+                if *of == shelf && Some(id) == library.as_ref());
+            is_same && grid.waiting && part == grid.parts
+        };
+        let Some(grid) = self.grids.iter_mut().find(awaits) else {
             return;
         };
-        let is_same = matches!(&grid.subject, Subject::Library(of, Library { id, .. })
-            if *of == shelf && Some(id) == library.as_ref());
-        if !is_same || !grid.waiting || part != grid.parts {
-            return;
-        }
         match result {
             Ok(listed) => {
                 grid.parts += 1;
@@ -510,8 +514,19 @@ impl State {
                 self.open_library(Library { id, name });
             }
             Ok(Inside::Books(details)) => {
+                // The focus stays on its book, whatever comes around it.
+                let before = page.details.as_ref().map_or(&[][..], |it| &it.books);
+                let held = page.focus.and_then(|focus| before.get(focus));
+                let same = held.and_then(|held| {
+                    let mut books = details.books.iter();
+                    books.position(|book| book.key == held.key)
+                });
                 let last = details.books.len().checked_sub(1);
-                page.focus = page.focus.and_then(|focus| Some(focus.min(last?)));
+                if page.focus.is_some() && same.is_none() {
+                    self.dialog
+                        .take_if(|(dialog, _)| matches!(dialog, Dialog::Book { .. }));
+                }
+                page.focus = same.or(page.focus.and_then(|focus| Some(focus.min(last?))));
                 page.series = details.series.clone();
                 page.trouble = None;
                 page.details = Some(details);
@@ -566,6 +581,11 @@ impl State {
         }
     }
 
+    fn give_up_book(&mut self) {
+        self.opening = None;
+        self.let_book_go();
+    }
+
     /// A book is there, and nobody reads it after all.
     fn let_book_go(&mut self) {
         if self.opening.is_none() && self.reading.is_none() {
@@ -591,7 +611,7 @@ impl State {
         if self.opening.is_some() {
             // Only the last choice is taken back.
             if button == Button::Back {
-                self.opening = None;
+                self.give_up_book();
             }
             return;
         }
@@ -728,7 +748,7 @@ impl State {
     /// the reader can see it.
     pub fn choose_back(&mut self) {
         match self.page() {
-            _ if self.opening.is_some() => self.opening = None,
+            _ if self.opening.is_some() => self.give_up_book(),
             Page::Reading => self.with_reading(Reading::leave),
             Page::Home | Page::Asking => {}
             _ => self.press(Button::Back),
@@ -1047,10 +1067,7 @@ impl State {
     fn toggle_copies(&mut self) {
         let left = self.to_copy();
         if left.is_empty() {
-            let details = self.series.as_ref().and_then(|page| page.details.as_ref());
-            let books = details.into_iter().flat_map(|details| &details.books);
-            let books = books.map(|book| book.key.clone()).collect();
-            self.uncopy(books);
+            self.uncopy_series();
         } else {
             self.copy_books(left);
         }
@@ -1074,9 +1091,30 @@ impl State {
         if let Some(details) = details {
             let states = &mut self.home.copied.states;
             states.extend(books.iter().map(|book| (book.clone(), Copy::Waiting)));
+            self.home.copied.lacks_room = false;
             self.orders.push(Order::Copy(details, books));
             self.edition = self.edition.wrapping_add(1);
         }
+    }
+
+    fn uncopy_series(&mut self) {
+        if let Some(page) = &self.series {
+            let books = page.details.iter().flat_map(|details| &details.books);
+            for book in books {
+                self.home.copied.states.remove(&book.key);
+            }
+            let series = page.series.key.clone();
+            self.orders.push(Order::UncopySeries(series));
+            self.edition = self.edition.wrapping_add(1);
+        }
+    }
+
+    /// Whether books of the series that is open wait for more room on this device.
+    pub fn lacks_room(&self) -> bool {
+        let details = self.series.as_ref().and_then(|page| page.details.as_ref());
+        let mut books = details.into_iter().flat_map(|details| &details.books);
+        let is_awaited = |copy| matches!(copy, Some(Copy::Waiting | Copy::Part(..)));
+        self.home.copied.lacks_room && books.any(|book| is_awaited(self.copy(&book.key)))
     }
 
     fn uncopy(&mut self, books: Vec<shelf::Key>) {

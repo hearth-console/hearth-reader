@@ -83,7 +83,7 @@ impl Drives {
         }
         *lock(&self.folders) = Arc::new(folders);
         // A drive that is unplugged is not held.
-        self.close();
+        Shelf::close(self);
     }
 
     /// Follows the drives, and calls `changed` each time that one came or went,
@@ -105,11 +105,6 @@ impl Drives {
                 }
             })?;
         Ok(())
-    }
-
-    /// Closes the book that is read: its drive can be unmounted.
-    pub fn close(&self) {
-        *lock(&self.opened) = None;
     }
 
     fn folders(&self) -> Arc<Folders> {
@@ -407,6 +402,11 @@ impl Shelf for Drives {
         };
         lock(&self.places).keep(book, place)?;
         Ok(())
+    }
+
+    /// The drive of the book that was read can be unmounted.
+    fn close(&self) {
+        *lock(&self.opened) = None;
     }
 }
 

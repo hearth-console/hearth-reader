@@ -157,6 +157,13 @@ Item {
                 }
 
                 UiText {
+                    visible: root.view.lacksRoom === true
+                    metrics: root.metrics
+                    textStyle: UiText.Label
+                    text: qsTr("There is not enough space on this device for the rest.")
+                }
+
+                UiText {
                     visible: root.view.trouble !== undefined
                     metrics: root.metrics
                     text: Words.trouble(root.view.trouble ?? "")

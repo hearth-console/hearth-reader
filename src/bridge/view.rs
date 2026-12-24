@@ -88,7 +88,7 @@ pub fn grid_card(state: &State, index: usize) -> Described {
 
 /// The series that is open: what tells about it, the `count` of its books, the
 /// one that has the `focus`, -1 for the `button`s, and the `next` one to read;
-/// whether it `hasCopies` on this device, and is `copied`.
+/// whether it `hasCopies` on this device, is `copied`, and `lacksRoom` for it.
 pub fn series_page(state: &State) -> Described {
     let Some(page) = state.series() else {
         return Described::default().number("count", 0).with("focus", &-1);
@@ -99,6 +99,7 @@ pub fn series_page(state: &State) -> Described {
         .number("button", page.button)
         .with("hasCopies", &page.has_copies())
         .with("copied", &state.is_series_copied())
+        .with("lacksRoom", &state.lacks_room())
         .with(
             "waiting",
             &(page.details.is_none() && page.trouble.is_none()),
@@ -213,7 +214,8 @@ pub fn strip_page(state: &State, page: usize) -> Described {
         .with("wide", &wide.unwrap_or(0))
 }
 
-/// The `focus`, the server that is linked, if any, and what is chosen.
+/// The `focus`, the server that is linked, if any, and what is chosen. The server
+/// may be one that `isToldPlaces`: it knows where the reader is.
 pub fn settings(state: &State) -> Described {
     let server = state.server();
     let name = server.map(|account| &*account.name);
@@ -221,6 +223,10 @@ pub fn settings(state: &State) -> Described {
         .number("focus", state.setting)
         .text_if("server", server.map(|account| account.kind.name()))
         .text_if("address", server.map(Account::site))
+        .with(
+            "isToldPlaces",
+            &server.is_some_and(|it| it.kind.is_told_places()),
+        )
         .text_if("name", name.filter(|name| !name.is_empty()))
         .with("pairs", &state.preferences().pairs)
 }

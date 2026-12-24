@@ -230,6 +230,8 @@ pub trait Shelf: Send + Sync {
     fn page(&self, book: &str, index: usize) -> Result<Vec<u8>>;
     fn cover(&self, of: &Cover) -> Result<Vec<u8>>;
     fn mark(&self, book: &str, progress: Progress) -> Result<()>;
+    /// Holds no book any more, once the reader is done with them.
+    fn close(&self) {}
 }
 
 #[cfg(test)]

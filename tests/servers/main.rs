@@ -2,10 +2,12 @@
 //!
 //! ```sh
 //! tests/servers/start.py DIRECTORY
-//! HEARTH_READER_SERVERS="localhost:25600 localhost:5000" cargo test --test servers -- --ignored
+//! HEARTH_READER_SERVERS="localhost:25600 localhost:5000" \
+//!     cargo test --test servers a_reader_reads_from_each_server -- --ignored
 //! ```
 //!
-//! `HEARTH_READER_CATALOGUES` has the addresses of catalogues in the same way.
+//! `a_reader_reads_from_each_catalogue` does the same with
+//! `HEARTH_READER_CATALOGUES`.
 
 use std::env;
 use std::sync::Arc;

@@ -329,7 +329,7 @@ fn a_series_of_a_server_is_kept_on_this_device() -> TestResult {
             .collect()
     };
     press(&mut state, &[Button::Right, Button::Confirm]);
-    let copy = Order::Copy(details, keys(&[2, 3]));
+    let copy = Order::Copy(details.clone(), keys(&[2, 3]));
     assert_eq!(state.take_orders(), [copy]);
     assert_eq!(state.copy(&keys(&[2])[0]), Some(Copy::Waiting));
     assert!(state.is_series_copied());
@@ -340,6 +340,19 @@ fn a_series_of_a_server_is_kept_on_this_device() -> TestResult {
     let uncopy = Order::Uncopy(id(SERVER, "Asterix"), keys(&[2]));
     assert_eq!(state.take_orders(), [uncopy]);
     assert!(!state.is_series_copied());
+
+    // The focus stays on its book, and so does what is asked about it.
+    state.choose_long(1);
+    let mut shorter = details.clone();
+    shorter.books.remove(0);
+    describe(&mut state, Ok(shorter));
+    let focus = |state: &State| state.series.as_ref().and_then(|page| page.focus);
+    assert_eq!(focus(&state), Some(0));
+    assert!(state.dialog().is_some());
+    let mut without = details;
+    without.books.remove(1);
+    describe(&mut state, Ok(without));
+    assert_eq!(state.dialog(), None);
     Ok(())
 }
 

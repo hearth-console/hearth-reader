@@ -17,7 +17,7 @@ use crate::marks::{Marks, Owed};
 use crate::notes::Notes;
 use crate::reading::Habit;
 use crate::server::{self, Account};
-use crate::shelf::{self, Book, Inside, Progress, ShelfId};
+use crate::shelf::{self, Book, Inside, Pages, Progress, ShelfId};
 use crate::shelves::Shelves;
 use crate::state::{DRIVES, HomeRows, News, Order, Preferences};
 
@@ -78,6 +78,7 @@ const CLOSE_WITHIN: Duration = Duration::from_secs(3);
 /// The threads end with it.
 pub struct Workers {
     slow: Sender<Order>,
+    desk: Arc<Desk>,
     /// What is written, in its order; `None` once it closes.
     writer: Option<Sender<Order>>,
     /// Closed once all is written, and told to the server.
@@ -144,11 +145,13 @@ impl Workers {
                 })?;
         }
         let (writer, orders) = mpsc::channel();
-        thread::Builder::new()
-            .name("writer".to_owned())
-            .spawn(move || desk.write(&orders, &marks))?;
+        thread::Builder::new().name("writer".to_owned()).spawn({
+            let desk = Arc::clone(&desk);
+            move || desk.write(&orders, &marks)
+        })?;
         Ok(Self {
             slow,
+            desk,
             writer: Some(writer),
             written,
         })
@@ -161,12 +164,30 @@ impl Workers {
             | Order::Habit(..)
             | Order::Keep(_)
             | Order::Copy(..)
-            | Order::Uncopy(..) => self.writer.as_ref(),
+            | Order::Uncopy(..)
+            | Order::UncopySeries(_)
+            | Order::Link(_)
+            | Order::SignOut => self.writer.as_ref(),
+            // A book may take long to come, and the reader may give it up for
+            // another.
+            Order::Pages { book, series } => return self.open(book, series),
             _ => Some(&self.slow),
         };
         if let Some(to) = to {
             // The threads last as long as this.
             let _ = to.send(order);
+        }
+    }
+
+    fn open(&self, book: shelf::Key, series: shelf::Key) {
+        let desk = Arc::clone(&self.desk);
+        let opening = thread::Builder::new().name("opening".to_owned());
+        let opening = opening.spawn(move || {
+            let pages = desk.pages(&book, &series);
+            (desk.tell)(News::Pages(book, pages))
+        });
+        if let Err(error) = opening {
+            error!(%error, "no book can be opened");
         }
     }
 }
@@ -222,12 +243,6 @@ impl Desk {
                 }
                 News::Details(request, inside)
             }
-            Order::Pages { book, series } => {
-                let pages = shelf(book.shelf).and_then(|it| it.pages(&book.id));
-                let name = self.shelves.lasting_name(&series);
-                let habit = name.and_then(|name| self.habits().of(&name));
-                News::Pages(book, pages.map(|pages| (pages, habit.unwrap_or_default())))
-            }
             Order::Find { request, address } => News::Found(request, server::find(&address)),
             Order::SignIn {
                 request,
@@ -235,33 +250,24 @@ impl Desk {
                 name,
                 password,
             } => News::SignedIn(request, server::sign_in(&found, &name, &password.0)),
-            Order::Link(account) => {
-                self.keep(ACCOUNT, &Some(&account));
-                match self.shelves.link(&account) {
-                    Ok(id) => {
-                        self.copier.wake();
-                        News::Linked(id, account)
-                    }
-                    Err(error) => {
-                        error!(%error, "the books of the server have no place on this device");
-                        return None;
-                    }
-                }
-            }
-            Order::SignOut => {
-                if let Err(error) = self.shelves.unlink() {
-                    warn!(%error, "books of the server are left on this device");
-                }
-                self.keep(ACCOUNT, &None::<Account>);
-                return None;
-            }
-            Order::Mark(..)
-            | Order::Settle
-            | Order::Habit(..)
-            | Order::Keep(_)
-            | Order::Copy(..)
-            | Order::Uncopy(..) => return None,
+            _ => return None,
         })
+    }
+
+    /// The pages of a book, and how its series was read last.
+    fn pages(&self, book: &shelf::Key, series: &shelf::Key) -> shelf::Result<(Pages, Habit)> {
+        let pages = self.shelves.of(book.shelf)?.pages(&book.id)?;
+        let name = self.shelves.lasting_name(series);
+        let habit = name.and_then(|name| self.habits().of(&name));
+        Ok((pages, habit.unwrap_or_default()))
+    }
+
+    fn link(&self, account: Account) -> shelf::Result<()> {
+        self.keep(ACCOUNT, &Some(&account));
+        let id = self.shelves.link(&account)?;
+        self.copier.wake();
+        (self.tell)(News::Linked(id, account));
+        Ok(())
     }
 
     /// The server may not know yet where the reader is; and the copies are to know
@@ -315,7 +321,13 @@ impl Desk {
                 Ok(series) => latest.push((Some(library), series)),
                 Err(error) => {
                     warn!(%error, "a library of the server is not shown");
+                    let is_away =
+                        matches!(error, shelf::Error::Server(server::Error::Unreachable(_)));
                     failure = Some(error);
+                    // Each of the others would be waited for in vain.
+                    if is_away {
+                        break;
+                    }
                 }
             }
         }
@@ -370,6 +382,14 @@ impl Desk {
                 }
                 Order::Uncopy(series, books) => {
                     self.change_copies(series.shelf, |it| it.drop_books(&series.id, &books))
+                }
+                Order::UncopySeries(series) => {
+                    self.change_copies(series.shelf, |it| it.drop_series(&series.id))
+                }
+                Order::Link(account) => self.link(account),
+                Order::SignOut => {
+                    self.keep(ACCOUNT, &None::<Account>);
+                    self.shelves.unlink().map_err(shelf::Error::from)
                 }
                 Order::Habit(series, habit) => self
                     .shelves

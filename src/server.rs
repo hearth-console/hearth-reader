@@ -82,6 +82,21 @@ impl fmt::Debug for Password {
     }
 }
 
+impl Error {
+    /// Whether the server, or what stands before it, may answer otherwise later
+    /// whatever it was asked: it says nothing of a book.
+    pub fn is_passing(&self) -> bool {
+        match self {
+            Self::Unreachable(_) | Self::Untrusted(_) | Self::Refused | Self::Unknown => true,
+            Self::TooOld => false,
+            Self::Failed(error) => matches!(
+                error,
+                ureq::Error::StatusCode(429 | 502..=504) | ureq::Error::TooManyRedirects
+            ),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +126,11 @@ impl Kind {
         self == Self::Komga
     }
 
+    /// Whether it can be told where the reader is.
+    pub fn is_told_places(self) -> bool {
+        self != Self::Opds
+    }
+
     /// The port that it listens to unless its owner changed it, if it has one.
     fn port(self) -> Option<u16> {
         match self {
@@ -125,7 +145,7 @@ impl Kind {
         let address = match self {
             Self::Komga => komga::answers(site)?,
             Self::Kavita => kavita::answers(site)?,
-            Self::Opds => return opds::answers(site),
+            Self::Opds => return opds::answers(&site.address),
         };
         Ok(address.map(|address| Found {
             kind: self,
@@ -158,11 +178,11 @@ pub struct Account {
 
 impl Account {
     /// Where the server is, for the reader to see. The rest of the address of a
-    /// catalogue may hold a key.
+    /// catalogue may hold a key, when there is no name to open it.
     pub fn site(&self) -> &str {
         let rest = self.address.split_once("://").map_or("", |(_, rest)| rest);
         match rest.split_once('/') {
-            Some((_, path)) if self.kind == Kind::Opds => {
+            Some((_, path)) if self.name.is_empty() => {
                 &self.address[..self.address.len() - path.len() - 1]
             }
             _ => &self.address,
@@ -180,12 +200,13 @@ impl fmt::Debug for Account {
 
 /// Looks for a server at the address that the reader typed, which may lack what
 /// people leave out: "http://", and the port. What it finds is where the server
-/// itself is, and no address that only leads there.
+/// itself is, and no address that only leads there; but for a catalogue behind a
+/// password, which is found by [`sign_in`].
 pub fn find(typed: &str) -> Result<Found> {
-    let typed = typed.trim().trim_end_matches('/');
+    let typed = without_name(typed.trim().trim_end_matches('/'));
     let mut failure = None;
     let mut is_something_there = false;
-    for (kinds, address) in candidates(typed) {
+    for (kinds, address) in candidates(&typed) {
         let site = Site::unknown(&address);
         for kind in kinds {
             match kind.answers(&site) {
@@ -204,6 +225,18 @@ pub fn find(typed: &str) -> Result<Found> {
     Err(failure
         .filter(|_| !is_something_there)
         .unwrap_or(Error::Unknown))
+}
+
+/// Leaves out the name and the password that an address may hold: they are asked
+/// for, and an address is shown.
+fn without_name(typed: &str) -> String {
+    let (scheme, rest) = match typed.find("://") {
+        Some(at) => typed.split_at(at + 3),
+        None => ("", typed),
+    };
+    let host = rest.split('/').next().unwrap_or(rest);
+    let name = host.rfind('@').map_or(0, |at| at + 1);
+    format!("{scheme}{}", &rest[name..])
 }
 
 /// The addresses to try, and the kinds to look for at each.
@@ -241,7 +274,7 @@ pub fn sign_in(found: &Found, name: &str, password: &str) -> Result<Account> {
     let (address, key) = match found.kind {
         Kind::Komga => (address, komga::sign_in(&site, name, password)?),
         Kind::Kavita => (address, kavita::sign_in(&site, name, password)?),
-        Kind::Opds => opds::sign_in(&address, name, password)?,
+        Kind::Opds => opds::sign_in(found, name, password)?,
     };
     Ok(Account {
         kind: found.kind,
@@ -325,7 +358,7 @@ impl Site {
 
     /// The file of a picture.
     fn picture(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>> {
-        bytes(self.ask(path, query)?)
+        bytes(self.ask(path, query)?, LARGEST_ANSWER)
     }
 
     fn ask(&self, path: &str, query: &[(&str, &str)]) -> Result<Response<Body>> {
@@ -367,13 +400,13 @@ fn answered(answer: std::result::Result<Response<Body>, ureq::Error>) -> Result<
     Ok(answer)
 }
 
-fn bytes(mut answer: Response<Body>) -> Result<Vec<u8>> {
-    let body = answer.body_mut().with_config().limit(LARGEST_ANSWER);
+fn bytes(mut answer: Response<Body>, most: u64) -> Result<Vec<u8>> {
+    let body = answer.body_mut().with_config().limit(most);
     Ok(body.read_to_vec()?)
 }
 
 fn read<T: DeserializeOwned>(answer: Response<Body>) -> Result<T> {
-    Ok(serde_json::from_slice(&bytes(answer)?).map_err(ureq::Error::Json)?)
+    Ok(serde_json::from_slice(&bytes(answer, LARGEST_ANSWER)?).map_err(ureq::Error::Json)?)
 }
 
 /// What a site answers without a key at a path that only one kind has, and the
@@ -389,7 +422,7 @@ fn probe(site: &Site, path: &str) -> Result<Option<(String, Vec<u8>)>> {
     // The password must not leave a safe address for one that is not.
     let is_less_safe = |it: &str| site.address.starts_with("https:") && !it.starts_with("https:");
     match address.filter(|it| !is_less_safe(it)) {
-        Some(address) => Ok(Some((address.to_owned(), bytes(answer)?))),
+        Some(address) => Ok(Some((address.to_owned(), bytes(answer, LARGEST_ANSWER)?))),
         None => Ok(None),
     }
 }
@@ -397,6 +430,14 @@ fn probe(site: &Site, path: &str) -> Result<Option<(String, Vec<u8>)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_does_not_stay_in_an_address() {
+        let kept = without_name("https://me:secret@comics.home/a@b");
+        assert_eq!(kept, "https://comics.home/a@b");
+        assert_eq!(without_name("me@nas:8080"), "nas:8080");
+        assert_eq!(without_name("nas/a@b"), "nas/a@b");
+    }
 
     #[test]
     fn an_address_may_lack_what_people_leave_out() {

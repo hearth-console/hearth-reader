@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use hearth_reader::copier::{Copier, Step};
-use hearth_reader::copies::{Copy, Store};
+use hearth_reader::copies::{Copies, Copy, Store};
 use hearth_reader::drive::Drives;
 use hearth_reader::marks::{Marks, Owed};
 use hearth_reader::notes::Notes;
@@ -86,6 +86,11 @@ fn serve_asked(
         }
     });
     Ok((address, asked))
+}
+
+/// What starts as a picture, and holds this.
+fn picture(name: &str) -> Vec<u8> {
+    format!("GIF89a{name}").into_bytes()
 }
 
 fn plain(status: u16, body: &str) -> Answer {
@@ -293,7 +298,7 @@ fn blake(first: &str) -> Answer {
             json!([page, page, page])
         }
         path if path.contains("/pages/") || path.ends_with("/thumbnail") => {
-            return plain(200, path);
+            return (200, "X-Any: any".to_owned(), picture(path));
         }
         _ => return komga(first),
     };
@@ -333,8 +338,9 @@ fn a_copied_book_is_read_without_its_server() -> TestResult {
     while !is_cut(asked.recv_timeout(within)?) {}
     is_steady.store(true, Ordering::Relaxed);
     copier.wake();
-    told.recv_timeout(within)?;
-    assert_eq!(copies.states()[&book], Copy::Whole);
+    while copies.states()[&book] != Copy::Whole {
+        told.recv_timeout(within)?;
+    }
     // What was there already was not asked for again.
     let again = asked.try_iter().any(|asked| asked[0].contains("/pages/1 "));
     assert!(!again);
@@ -345,9 +351,12 @@ fn a_copied_book_is_read_without_its_server() -> TestResult {
     assert_eq!(here.books.len(), 1);
     assert_eq!(here.books[0].progress, PLACE);
     assert_eq!(shelf.pages(&book.id)?.sizes.len(), 3);
-    assert_eq!(shelf.page(&book.id, 1)?, b"/api/v1/books/book-1/pages/2");
+    assert_eq!(
+        shelf.page(&book.id, 1)?,
+        picture("/api/v1/books/book-1/pages/2")
+    );
     let cover = shelf.cover(&Cover::Series("blake".to_owned()))?;
-    assert_eq!(cover, b"/api/v1/series/blake/thumbnail");
+    assert_eq!(cover, picture("/api/v1/series/blake/thumbnail"));
     assert_eq!(shelf.search("bla")?.len(), 1);
     assert!(shelf.page("book-2", 0).is_err());
 
@@ -383,7 +392,7 @@ fn catalogue(first: &str, password: &str) -> Result<Answer, Box<dyn std::error::
             let mut book = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
             for page in ["1.png", "2.png"] {
                 book.start_file(page, zip::write::SimpleFileOptions::default())?;
-                book.write_all(page.as_bytes())?;
+                book.write_all(&picture(page))?;
             }
             let book = book.finish()?.into_inner();
             (200, "X-Any: any".to_owned(), book)
@@ -394,11 +403,7 @@ fn catalogue(first: &str, password: &str) -> Result<Answer, Box<dyn std::error::
 
 #[test]
 fn a_catalogue_is_read_from_its_files() -> TestResult {
-    let (server, asked) = serve_asked(|asked| {
-        let is_password = |line: &&String| line.starts_with("authorization");
-        let password = asked.iter().find(is_password).map_or("", String::as_str);
-        catalogue(&asked[0], password).unwrap_or_else(|_| plain(500, ""))
-    })?;
+    let (server, asked) = serve_asked(closed_catalogue)?;
     let account = sign_in(server)?;
     assert_eq!(account.address, format!("http://{server}/opds"));
     assert_eq!(account.kind, server::Kind::Opds);
@@ -412,9 +417,10 @@ fn a_catalogue_is_read_from_its_files() -> TestResult {
     let details = shelf.details(&series[0].key.id)?;
     let book = &details.books[0].key.id;
     assert_eq!(shelf.pages(book)?.sizes, [None, None]);
-    assert_eq!(shelf.page(book, 1)?, b"2.png");
-    let downloads = asked.try_iter().filter(|it| it[0].starts_with("get /1 "));
-    assert_eq!(downloads.count(), 1);
+    // The file is there now.
+    for _ in asked.try_iter() {}
+    assert_eq!(shelf.page(book, 1)?, picture("2.png"));
+    assert!(asked.try_recv().is_err());
     assert!(shelf.started()?.is_empty());
 
     // Where the reader is stays here, for when the application starts again.
@@ -423,6 +429,100 @@ fn a_catalogue_is_read_from_its_files() -> TestResult {
     let shelf = server::open(&account, 1, &places)?;
     let started = shelf.started()?;
     assert_eq!((&started[0].key.id, started[0].progress), (book, place));
-    assert_eq!(shelf.page(book, 0)?, b"1.png");
+    assert_eq!(shelf.page(book, 0)?, picture("1.png"));
+    Ok(())
+}
+
+/// The catalogue behind its password, from all that it is asked.
+fn closed_catalogue(asked: &Asked) -> Answer {
+    let is_password = |line: &&String| line.starts_with("authorization");
+    let password = asked.iter().find(is_password).map_or("", String::as_str);
+    catalogue(&asked[0], password).unwrap_or_else(|_| plain(500, ""))
+}
+
+#[test]
+fn the_password_of_a_catalogue_only_goes_where_it_is() -> TestResult {
+    let (server, _asked) = serve_asked(closed_catalogue)?;
+    let (old, asked_before) = serve(redirect(server))?;
+    let account = sign_in(old)?;
+    assert_eq!(account.address, format!("http://{server}/opds"));
+    assert!(!is_told_a_secret(&asked_before));
+    Ok(())
+}
+
+/// Copies until nothing is left to tell for a while, or `is_done`.
+fn copy_until(
+    shelves: &Arc<Shelves>,
+    copies: &Copies,
+    is_done: impl Fn(&Copies) -> bool,
+) -> TestResult {
+    let (tells, told) = mpsc::channel();
+    let _copier = Copier::start(
+        Arc::clone(shelves),
+        Box::new(move |_, _| tells.send(()).is_ok()),
+    )?;
+    while !is_done(copies) {
+        told.recv_timeout(Duration::from_secs(10))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_book_without_a_cover_is_copied_from_a_catalogue() -> TestResult {
+    let (server, _asked) = serve_asked(closed_catalogue)?;
+    let owing = Owing::new()?;
+    let id = owing.shelves.link(&sign_in(server)?)?;
+    let (shelf, copies) = (owing.shelves.of(id)?, owing.shelves.copies(id));
+    let copies = copies.ok_or("no copies")?;
+    let library = shelf.libraries()?.remove(0).id;
+    let series = shelf.latest(Some(&library))?.series.remove(0);
+    let details = shelf.details(&series.key.id)?;
+    let book = details.books[0].key.clone();
+    copies.want(&details, std::slice::from_ref(&book))?;
+    copy_until(&owing.shelves, &copies, |it| {
+        it.states()[&book] == Copy::Whole
+    })
+}
+
+#[test]
+fn a_book_that_the_server_does_not_give_lets_the_others_pass() -> TestResult {
+    let is_portal = Arc::new(AtomicBool::new(false));
+    let portal = Arc::clone(&is_portal);
+    let (server, _asked) = serve(move |first| {
+        if portal.load(Ordering::Relaxed) {
+            plain(502, "<html>")
+        } else if first.contains("/book-1/pages/2") {
+            plain(AWAY, "")
+        } else {
+            blake(first)
+        }
+    })?;
+    let owing = Owing::new()?;
+    // Something else may have left it.
+    fs::create_dir(owing.state.path().join("books"))?;
+    fs::write(owing.state.path().join("books/.directory"), "")?;
+    let account = sign_in(server)?;
+    let id = owing.shelves.link(&account)?;
+    let (shelf, copies) = (owing.shelves.of(id)?, owing.shelves.copies(id));
+    let copies = copies.ok_or("no copies")?;
+    let details = shelf.details("blake")?;
+    let books: Vec<Key> = details.books.iter().map(|book| book.key.clone()).collect();
+    copies.want(&details, &books)?;
+    copy_until(&owing.shelves, &copies, |it| {
+        it.states()[&books[1]] == Copy::Whole
+    })?;
+    assert_ne!(copies.states()[&books[0]], Copy::Failed);
+
+    // What answers is not the server.
+    is_portal.store(true, Ordering::Relaxed);
+    let here = shelf.details("blake")?;
+    assert_eq!(here.books.len(), 1);
+
+    // Nothing comes back once the reader has signed out.
+    owing.shelves.unlink()?;
+    assert!(copies.want(&details, &books).is_err());
+    copies.put_page(&books[1].id, 0, &picture("late"))?;
+    let left = fs::read_dir(owing.state.path().join("books"))?;
+    assert_eq!(left.count(), 0);
     Ok(())
 }

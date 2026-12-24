@@ -95,9 +95,12 @@ impl Teller {
                 is_all_told = false;
                 continue;
             };
-            let shelf = self.shelves.of(book.shelf);
-            let told = shelf.and_then(|shelf| shelf.mark(&book.id, progress));
-            if let Err(error) = &told {
+            // The reader may have signed out in the meantime.
+            let Ok(shelf) = self.shelves.of(book.shelf) else {
+                is_all_told = false;
+                continue;
+            };
+            if let Err(error) = &shelf.mark(&book.id, progress) {
                 warn!(%error, "the server does not know where the reader is");
                 if concerns_all(error) {
                     return self.end(has_heard, false);
@@ -140,8 +143,9 @@ fn concerns_all(error: &shelf::Error) -> bool {
 fn is_final(error: &shelf::Error) -> bool {
     matches!(
         error,
-        shelf::Error::Server(server::Error::Failed(ureq::Error::StatusCode(
-            400 | 404 | 410
-        )))
+        shelf::Error::Gone
+            | shelf::Error::Server(server::Error::Failed(ureq::Error::StatusCode(
+                400 | 404 | 410
+            )))
     )
 }

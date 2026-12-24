@@ -132,7 +132,7 @@ impl State {
             || {
                 // Signing in again starts from what is known.
                 let known = self.server();
-                let address = known.map(|account| account.address.clone());
+                let address = known.map(|account| account.site().to_owned());
                 let name = known.map(|account| account.name.clone());
                 (None, address.unwrap_or_default(), name.unwrap_or_default())
             },

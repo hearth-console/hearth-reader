@@ -6,10 +6,9 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::copies::Copies;
-use crate::server;
 use crate::shelf::{Cover, Error, Pages, Result, Shelf};
 use crate::shelves::Shelves;
 
@@ -35,12 +34,17 @@ enum Stop {
     Unwanted,
     /// Nobody listens.
     Closed,
+    /// The device has no more room.
+    Full,
     Error(Error),
 }
 
 impl From<Error> for Stop {
     fn from(error: Error) -> Self {
-        Self::Error(error)
+        match error {
+            Error::File(error) if error.kind() == io::ErrorKind::StorageFull => Self::Full,
+            error => Self::Error(error),
+        }
     }
 }
 
@@ -69,20 +73,35 @@ impl Copier {
 impl Work {
     /// False when something is left for later.
     fn copy_all(&self) -> bool {
+        // The server that does not give two books in a row gives none.
+        let mut has_failed = false;
         while let Some((server, copies)) = self.shelves.copied()
             && let Some((series, book)) = copies.next()
         {
-            match self.copy(&*server, &copies, &series, &book) {
+            let copied = self.copy(&*server, &copies, &series, &book);
+            server.close();
+            let is_later = matches!(&copied, Err(Stop::Error(error)) if is_for_later(error));
+            match copied {
                 Ok(()) | Err(Stop::Unwanted) => {}
                 Err(Stop::Closed) => return true,
+                Err(Stop::Full) => {
+                    copies.stop_for_room();
+                    (self.tell)(&copies, Step::Book);
+                    return false;
+                }
                 Err(Stop::Error(error)) => {
                     warn!(%error, "a book is not copied");
-                    if is_for_later(&error) {
-                        return false;
+                    if is_later {
+                        copies.put_off(&book);
+                    } else {
+                        copies.fail(&book);
                     }
-                    copies.fail(&book);
                 }
             }
+            if is_later && has_failed {
+                return false;
+            }
+            has_failed = is_later;
             if !(self.tell)(&copies, Step::Book) {
                 return true;
             }
@@ -97,12 +116,20 @@ impl Work {
         series: &str,
         book: &str,
     ) -> std::result::Result<(), Stop> {
+        if !copies.has_room()? {
+            return Err(Stop::Full);
+        }
         for cover in [
             Cover::Series(series.to_owned()),
             Cover::Book(book.to_owned()),
         ] {
-            if !copies.has_cover(&cover)? {
-                copies.put_cover(&cover, &server.cover(&cover)?)?;
+            if !copies.has_cover(&cover) {
+                match server.cover(&cover) {
+                    Ok(picture) => copies.put_cover(&cover, checked(&picture)?)?,
+                    Err(error) if is_for_later(&error) => return Err(error.into()),
+                    // It is read as well without it.
+                    Err(error) => debug!(%error, "a book has no cover"),
+                }
             }
         }
         let pages = pages(server, book)?;
@@ -117,11 +144,24 @@ impl Work {
                     return Err(Stop::Closed);
                 }
             }
-            if !copies.has_page(book, index)? {
-                copies.put_page(book, index, &server.page(book, index)?)?;
+            if !copies.has_page(book, index) {
+                if !copies.has_room()? {
+                    return Err(Stop::Full);
+                }
+                let page = server.page(book, index)?;
+                copies.put_page(book, index, checked(&page)?)?;
             }
         }
         Ok(copies.finish(series, book, pages)?)
+    }
+}
+
+/// Something else than the server may have answered, such as the page where one
+/// signs in to a network.
+fn checked(picture: &[u8]) -> Result<&[u8]> {
+    match image::guess_format(picture) {
+        Ok(_) => Ok(picture),
+        Err(error) => Err(Error::Damaged(error.to_string())),
     }
 }
 
@@ -133,11 +173,7 @@ fn pages(server: &dyn Shelf, book: &str) -> Result<Pages> {
     Ok(pages)
 }
 
-/// Whether nothing is wrong with the book: the server does not answer, or does
-/// not know the reader any more.
+/// Whether nothing is wrong with the book itself.
 fn is_for_later(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Server(server::Error::Unreachable(_) | server::Error::Refused)
-    )
+    matches!(error, Error::Server(error) if error.is_passing())
 }

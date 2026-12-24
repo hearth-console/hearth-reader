@@ -18,6 +18,8 @@ use crate::shelf::{
 
 const NOTES: &str = "series.json";
 const COVER: &str = "cover";
+/// In bytes: what the copies leave free on the device.
+const RESERVE: u64 = 1 << 30;
 
 /// How far a book is copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +39,8 @@ pub struct Copied {
     pub series: Vec<Series>,
     pub started: Vec<Book>,
     pub states: HashMap<Key, Copy>,
+    /// The device has no room for the rest.
+    pub lacks_room: bool,
 }
 
 /// The copies that belong to one reader of one server.
@@ -52,6 +56,10 @@ struct Kept {
     /// How many pages of the book that is being copied are there.
     under_way: Option<(String, usize)>,
     failed: HashSet<String>,
+    /// Those that come after the others: the server did not give them.
+    later: HashSet<String>,
+    has_no_room: bool,
+    is_closed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +109,9 @@ impl Store {
                 series: Notes::open(directory.join(NOTES))?,
                 under_way: None,
                 failed: HashSet::new(),
+                later: HashSet::new(),
+                has_no_room: false,
+                is_closed: false,
             }),
             directory,
         })
@@ -117,20 +128,18 @@ impl Store {
         };
         for entry in entries {
             let entry = entry?;
-            if own.is_none_or(|own| entry.file_name() != own) {
+            if own.is_some_and(|own| entry.file_name() == own) {
+                continue;
+            }
+            // Something else than this may have left a file.
+            if entry.file_type()?.is_dir() {
                 fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
             }
         }
         Ok(())
     }
-}
-
-/// Whether an id can be the name of a file. A server could send anything.
-fn is_safe(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|it| it.is_ascii_alphanumeric() || it == b'-')
 }
 
 fn remove(directory: &Path) -> io::Result<()> {
@@ -156,12 +165,24 @@ impl Copies {
         }
     }
 
-    fn place(&self, id: &str) -> Result<PathBuf> {
-        if is_safe(id) {
-            Ok(self.directory.join(id))
-        } else {
-            Err(Error::Gone)
+    /// The directory of a book or a series, whatever its id holds.
+    fn place(&self, id: &str) -> PathBuf {
+        let name = Uuid::new_v5(&Uuid::NAMESPACE_URL, id.as_bytes());
+        self.directory.join(name.to_string())
+    }
+
+    /// What is kept, to change it, unless the copies are closed.
+    fn change(&self) -> Result<MutexGuard<'_, Kept>> {
+        let kept = self.kept();
+        if kept.is_closed {
+            return Err(Error::Gone);
         }
+        Ok(kept)
+    }
+
+    /// Nothing is written any more, by whoever still holds the copies.
+    pub fn close(&self) {
+        self.kept().is_closed = true;
     }
 
     // What the reader wants.
@@ -169,8 +190,7 @@ impl Copies {
     /// Has these books of a series copied, beside those that are already.
     pub fn want(&self, details: &Details, books: &[Key]) -> Result<()> {
         let id = &details.series.key.id;
-        self.place(id)?;
-        let mut kept = self.kept();
+        let mut kept = self.change()?;
         let before = kept.series.of(id).map_or(Vec::new(), |series| series.books);
         let mut wanted = Vec::new();
         for book in &details.books {
@@ -178,7 +198,6 @@ impl Copies {
             if known.is_none() && !books.contains(&book.key) {
                 continue;
             }
-            self.place(&book.key.id)?;
             wanted.push(KeptBook {
                 id: book.key.id.clone(),
                 name: book.name.clone(),
@@ -194,6 +213,7 @@ impl Copies {
         for book in books {
             kept.failed.remove(&book.id);
         }
+        kept.has_no_room = false;
         let series = KeptSeries {
             title: details.series.title.clone(),
             authors: details.authors.clone(),
@@ -206,7 +226,8 @@ impl Copies {
 
     /// Removes these books of a series from the device.
     pub fn drop_books(&self, series: &str, books: &[Key]) -> Result<()> {
-        let mut kept = self.kept();
+        let mut kept = self.change()?;
+        kept.has_no_room = false;
         let Some(mut note) = kept.series.of(series) else {
             return Ok(());
         };
@@ -214,14 +235,21 @@ impl Copies {
             .retain(|book| books.iter().all(|it| it.id != book.id));
         if note.books.is_empty() {
             kept.series.forget(series)?;
-            remove(&self.place(series)?)?;
+            remove(&self.place(series))?;
         } else {
             kept.series.keep(series, note)?;
         }
         for book in books {
-            remove(&self.place(&book.id)?)?;
+            remove(&self.place(&book.id))?;
         }
         Ok(())
+    }
+
+    /// Removes a series from the device, with the books that are not there yet.
+    pub fn drop_series(&self, series: &str) -> Result<()> {
+        let books = self.kept().series.of(series).map(|it| it.books);
+        let books = books.into_iter().flatten().map(|book| self.key(&book.id));
+        self.drop_books(series, &books.collect::<Vec<_>>())
     }
 
     // What the copier does.
@@ -230,25 +258,57 @@ impl Copies {
     pub fn next(&self) -> Option<(String, String)> {
         let kept = self.kept();
         let all = kept.series.all().into_iter();
-        all.flat_map(|(id, series)| {
+        let books = all.flat_map(|(id, series)| {
             let books = series.books.into_iter();
             books.map(move |book| (id.clone(), book))
-        })
-        .find(|(_, book)| book.whole.is_none() && !kept.failed.contains(&book.id))
-        .map(|(series, book)| (series, book.id))
+        });
+        let mut left: Vec<(String, String)> = books
+            .filter(|(_, book)| book.whole.is_none() && !kept.failed.contains(&book.id))
+            .map(|(series, book)| (series, book.id))
+            .collect();
+        left.sort_by_key(|(_, book)| kept.later.contains(book));
+        left.into_iter().next()
+    }
+
+    /// The other books come before this one.
+    pub fn put_off(&self, book: &str) {
+        let mut kept = self.kept();
+        kept.under_way = None;
+        // Once they have all been, they start again in their order.
+        if !kept.later.insert(book.to_owned()) {
+            kept.later.clear();
+            kept.later.insert(book.to_owned());
+        }
+    }
+
+    /// Whether there is enough room on the device to go on, for this and for all
+    /// that the system has to write.
+    pub fn has_room(&self) -> Result<bool> {
+        let there = rustix::fs::statvfs(&self.directory).map_err(io::Error::from)?;
+        Ok(there.f_bavail.saturating_mul(there.f_frsize) > RESERVE)
+    }
+
+    pub fn stop_for_room(&self) {
+        let mut kept = self.kept();
+        kept.under_way = None;
+        kept.has_no_room = true;
+    }
+
+    pub fn lacks_room(&self) -> bool {
+        self.kept().has_no_room
     }
 
     fn is_wanted(kept: &Kept, book: &str) -> bool {
         let mut all = kept.series.values().flat_map(|series| &series.books);
-        all.any(|it| it.id == book)
+        !kept.is_closed && all.any(|it| it.id == book)
     }
 
-    pub fn has_page(&self, book: &str, index: usize) -> Result<bool> {
-        Ok(self.place(book)?.join(index.to_string()).is_file())
+    pub fn has_page(&self, book: &str, index: usize) -> bool {
+        self.place(book).join(index.to_string()).is_file()
     }
 
-    pub fn has_cover(&self, of: &Cover) -> Result<bool> {
-        Ok(self.cover_place(of)?.is_file())
+    pub fn has_cover(&self, of: &Cover) -> bool {
+        self.cover_place(of).is_file()
     }
 
     /// Says how many of the pages are there; false when the book is not wanted
@@ -265,7 +325,7 @@ impl Copies {
         // Held so that a book that is removed does not come back.
         let kept = self.kept();
         if Self::is_wanted(&kept, book) {
-            files::write(&self.place(book)?.join(index.to_string()), picture)?;
+            files::write(&self.place(book).join(index.to_string()), picture)?;
         }
         Ok(())
     }
@@ -273,19 +333,20 @@ impl Copies {
     pub fn put_cover(&self, of: &Cover, picture: &[u8]) -> Result<()> {
         let kept = self.kept();
         let is_wanted = match of {
-            Cover::Series(id) => kept.series.of(id).is_some(),
+            Cover::Series(id) => !kept.is_closed && kept.series.of(id).is_some(),
             Cover::Book(id) => Self::is_wanted(&kept, id),
         };
         if is_wanted {
-            files::write(&self.cover_place(of)?, picture)?;
+            files::write(&self.cover_place(of), picture)?;
         }
         Ok(())
     }
 
     /// All the pages are there.
     pub fn finish(&self, series: &str, book: &str, pages: Pages) -> Result<()> {
-        let mut kept = self.kept();
+        let mut kept = self.change()?;
         kept.under_way = None;
+        kept.later.remove(book);
         let Some(mut note) = kept.series.of(series) else {
             return Ok(());
         };
@@ -355,6 +416,7 @@ impl Copies {
             series: all.iter().map(|details| details.series.clone()).collect(),
             started: shelf::started(all),
             states: self.states(),
+            lacks_room: self.lacks_room(),
         }
     }
 
@@ -376,6 +438,18 @@ impl Copies {
         (!details.books.is_empty()).then_some(details)
     }
 
+    /// Adds the books that are here, and that the server does not list any more.
+    pub fn complete(&self, mut details: Details) -> Details {
+        let here = self.details(&details.series.key.id);
+        let books = here.into_iter().flat_map(|here| here.books);
+        for book in books {
+            if details.books.iter().all(|it| it.key != book.key) {
+                details.books.push(book);
+            }
+        }
+        details
+    }
+
     pub fn pages(&self, book: &str) -> Option<Pages> {
         let kept = self.kept();
         let mut all = kept.series.values().flat_map(|series| &series.books);
@@ -388,21 +462,21 @@ impl Copies {
 
     /// The file of the picture of a page, if it is there already.
     pub fn page(&self, book: &str, index: usize) -> Option<Vec<u8>> {
-        fs::read(self.place(book).ok()?.join(index.to_string())).ok()
+        fs::read(self.place(book).join(index.to_string())).ok()
     }
 
     pub fn cover(&self, of: &Cover) -> Option<Vec<u8>> {
-        fs::read(self.cover_place(of).ok()?).ok()
+        fs::read(self.cover_place(of)).ok()
     }
 
-    fn cover_place(&self, of: &Cover) -> Result<PathBuf> {
+    fn cover_place(&self, of: &Cover) -> PathBuf {
         let (Cover::Series(id) | Cover::Book(id)) = of;
-        Ok(self.place(id)?.join(COVER))
+        self.place(id).join(COVER)
     }
 
     /// Remembers where the reader is, for when the server cannot tell it.
     pub fn mark(&self, book: &str, progress: Progress) -> Result<()> {
-        self.change(|it| {
+        self.change_books(|it| {
             if it.id == book {
                 it.progress = progress;
             }
@@ -411,15 +485,15 @@ impl Copies {
 
     /// Remembers what the server tells of a series.
     pub fn refresh(&self, books: &[Book]) -> Result<()> {
-        self.change(|it| {
+        self.change_books(|it| {
             if let Some(book) = books.iter().find(|book| book.key.id == it.id) {
                 it.progress = book.progress;
             }
         })
     }
 
-    fn change(&self, change: impl Fn(&mut KeptBook)) -> Result<()> {
-        let mut kept = self.kept();
+    fn change_books(&self, change: impl Fn(&mut KeptBook)) -> Result<()> {
+        let mut kept = self.change()?;
         for (id, mut series) in kept.series.all() {
             series.books.iter_mut().for_each(&change);
             kept.series.keep(&id, series)?;

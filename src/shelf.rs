@@ -206,6 +206,18 @@ pub enum Error {
     Gone,
 }
 
+impl Error {
+    /// Whether nothing is wrong with what was asked: something else than the
+    /// server may have answered, and what it said does not count then.
+    pub fn is_passing(&self, shelf: &dyn Shelf) -> bool {
+        match self {
+            Self::Server(error) => error.is_passing() || shelf.libraries().is_err(),
+            Self::Gone => shelf.libraries().is_err(),
+            Self::File(_) | Self::Damaged(_) => false,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Its calls block, and may be made from several threads.
@@ -230,8 +242,11 @@ pub trait Shelf: Send + Sync {
     fn page(&self, book: &str, index: usize) -> Result<Vec<u8>>;
     fn cover(&self, of: &Cover) -> Result<Vec<u8>>;
     fn mark(&self, book: &str, progress: Progress) -> Result<()>;
-    /// Holds no book any more, once the reader is done with them.
-    fn close(&self) {}
+    /// Holds this book no more: the reader is done with it, or does not wait for
+    /// it any more.
+    fn close(&self, _book: &str) {}
+    /// Nobody reads from it any more: nothing is fetched nor written.
+    fn retire(&self) {}
 }
 
 #[cfg(test)]

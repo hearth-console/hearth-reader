@@ -11,8 +11,8 @@ use tracing::warn;
 use crate::backed::Backed;
 use crate::copies::{Copies, Store};
 use crate::drive::Drives;
-use crate::server::{self, Account};
-use crate::shelf::{Error, Key, Result, Shelf, ShelfId};
+use crate::server::{self, Account, Kind};
+use crate::shelf::{Error, Key, Result, Series, Shelf, ShelfId};
 use crate::state::DRIVES;
 
 pub struct Shelves {
@@ -31,6 +31,7 @@ struct Linked {
 
 struct Server {
     id: ShelfId,
+    kind: Kind,
     /// Its address and the account: what belongs to a reader is not for another.
     name: String,
     shelf: Arc<dyn Shelf>,
@@ -48,8 +49,12 @@ struct Kept {
 impl Linked {
     /// Nothing that still holds the copies writes there any more.
     fn close(&mut self) {
-        if let Some(kept) = self.server.take().and_then(|server| server.copies) {
-            kept.copies.close();
+        if let Some(server) = self.server.take() {
+            server.shelf.retire();
+            if let Some(kept) = server.copies {
+                kept.copies.close();
+                kept.from.retire();
+            }
         }
     }
 }
@@ -97,6 +102,7 @@ impl Shelves {
         };
         linked.server = Some(Server {
             id,
+            kind: account.kind,
             name,
             shelf,
             copies,
@@ -104,11 +110,40 @@ impl Shelves {
         Ok(id)
     }
 
-    /// Holds no book any more, once the reader is done with them.
-    pub fn close_books(&self) {
-        for shelf in self.all() {
-            shelf.close();
+    /// Stops the copy of a book that is not wanted any more.
+    pub fn stop_unwanted(&self) {
+        if let Some((from, copies)) = self.copied()
+            && let Some(book) = copies.under_way()
+            && !copies.wants(&book)
+        {
+            from.close(&book);
         }
+    }
+
+    /// The series of all the shelves that have these words, and what is wrong with
+    /// those that do not answer.
+    pub fn search(&self, words: &str) -> (Vec<Series>, Option<Error>) {
+        let mut found = Vec::new();
+        let mut failure = None;
+        for (id, shelf) in self.all() {
+            match shelf.search(words) {
+                Ok(series) => found.extend(series),
+                Err(error) => {
+                    let copies = self.copies(id);
+                    found.extend(copies.into_iter().flat_map(|it| it.search(words)));
+                    failure = Some(error);
+                }
+            }
+        }
+        (found, failure)
+    }
+
+    /// What the names of the books of a catalogue start with: only this device
+    /// knows them.
+    pub fn catalogue(&self) -> Option<String> {
+        let linked = self.linked();
+        let server = linked.server.as_ref()?;
+        (!server.kind.is_told_places()).then(|| format!("{} ", server.name))
     }
 
     /// Forgets the server, and removes what is kept of it.
@@ -146,14 +181,12 @@ impl Shelves {
             .ok_or(Error::Gone)
     }
 
-    pub fn all(&self) -> Vec<Arc<dyn Shelf>> {
-        let server = self
-            .linked()
-            .server
-            .as_ref()
-            .map(|it| Arc::clone(&it.shelf));
+    fn all(&self) -> Vec<(ShelfId, Arc<dyn Shelf>)> {
+        let linked = self.linked();
+        let server = linked.server.iter();
+        let server = server.map(|server| (server.id, Arc::clone(&server.shelf)));
         let drives = Arc::clone(&self.drives) as Arc<dyn Shelf>;
-        server.into_iter().chain([drives]).collect()
+        server.chain([(DRIVES, drives)]).collect()
     }
 
     /// What this is called from one run to the next, and whatever the servers

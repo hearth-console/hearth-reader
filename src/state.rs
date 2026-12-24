@@ -57,6 +57,8 @@ pub enum Order {
         series: shelf::Key,
     },
     Mark(shelf::Key, Progress),
+    /// The reader is done with this book.
+    Close(shelf::Key),
     /// Says so once all the marks before are made.
     Settle,
     Find {
@@ -95,8 +97,8 @@ pub enum News {
         part: usize,
         result: shelf::Result<Part>,
     },
-    /// Nothing when no shelf answered.
-    Search(String, shelf::Result<Vec<Series>>),
+    /// What was found, and what is wrong with a shelf that does not answer.
+    Search(String, Vec<Series>, Option<shelf::Error>),
     Details(Request, shelf::Result<Inside>),
     Pages(shelf::Key, shelf::Result<(Pages, Habit)>),
     Settled,
@@ -401,15 +403,13 @@ impl State {
                 part,
                 result,
             } => self.learn_part(shelf, library, part, result),
-            News::Search(words, found) => {
+            News::Search(words, found, failure) => {
                 if let Some(grid) = self.grids.last_mut()
                     && grid.subject == Subject::Search(words)
                 {
                     grid.waiting = false;
-                    match found {
-                        Ok(found) => grid.series = found,
-                        Err(error) => grid.trouble = Some(notice(&error)),
-                    }
+                    grid.series = found;
+                    grid.trouble = failure.as_ref().map(notice);
                 }
             }
             News::Details(request, details) => self.learn_details(request, details),
@@ -508,7 +508,9 @@ impl State {
         };
         match inside {
             // What was taken for a series is a library.
-            Ok(Inside::Series(name)) if page.details.is_none() => {
+            Ok(Inside::Series(name))
+                if page.details.is_none() && self.opening.is_none() && self.reading.is_none() =>
+            {
                 let id = page.series.key.id.clone();
                 self.go_back();
                 self.open_library(Library { id, name });
@@ -549,15 +551,19 @@ impl State {
 
     fn learn_pages(&mut self, key: &shelf::Key, pages: shelf::Result<(Pages, Habit)>) {
         let Some(book) = self.opening.take_if(|book| book.key == *key) else {
-            return self.let_book_go();
+            if self.reading.as_ref().is_none_or(|it| it.book.key != *key) {
+                self.orders.push(Order::Close(key.clone()));
+            }
+            return;
         };
         let (pages, habit) = match pages {
             Ok((pages, habit)) if !pages.sizes.is_empty() => (pages, habit),
             Ok(_) => {
-                self.let_book_go();
+                self.orders.push(Order::Close(book.key));
                 return self.ask(Dialog::Unreadable(Unreadable::Damaged));
             }
             Err(error) => {
+                self.orders.push(Order::Close(book.key));
                 return self.ask(Dialog::Unreadable(match error {
                     shelf::Error::Damaged(_) => Unreadable::Damaged,
                     shelf::Error::Server(server::Error::Unreachable(_)) => Unreadable::Unreachable,
@@ -567,6 +573,10 @@ impl State {
         };
         let details = self.series.as_ref().and_then(|page| page.details.as_ref());
         let flow = details.and_then(|details| details.flow);
+        let before = self.reading.take().map(|reading| reading.book.key);
+        if let Some(before) = before.filter(|before| *before != book.key) {
+            self.orders.push(Order::Close(before));
+        }
         self.reading = Some(Reading::new(
             book,
             pages,
@@ -582,14 +592,8 @@ impl State {
     }
 
     fn give_up_book(&mut self) {
-        self.opening = None;
-        self.let_book_go();
-    }
-
-    /// A book is there, and nobody reads it after all.
-    fn let_book_go(&mut self) {
-        if self.opening.is_none() && self.reading.is_none() {
-            self.orders.push(Order::Settle);
+        if let Some(book) = self.opening.take() {
+            self.orders.push(Order::Close(book.key));
         }
     }
 
@@ -817,8 +821,8 @@ impl State {
                 *column = 0;
             }
         }
-        drop(reading);
         self.edition = self.edition.wrapping_add(1);
+        self.orders.push(Order::Close(reading.book.key));
         self.orders.push(Order::Settle);
     }
 

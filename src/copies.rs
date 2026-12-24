@@ -18,8 +18,6 @@ use crate::shelf::{
 
 const NOTES: &str = "series.json";
 const COVER: &str = "cover";
-/// In bytes: what the copies leave free on the device.
-const RESERVE: u64 = 1 << 30;
 
 /// How far a book is copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,6 +268,11 @@ impl Copies {
         left.into_iter().next()
     }
 
+    /// The book that is being copied.
+    pub fn under_way(&self) -> Option<String> {
+        self.kept().under_way.as_ref().map(|(book, _)| book.clone())
+    }
+
     /// The other books come before this one.
     pub fn put_off(&self, book: &str) {
         let mut kept = self.kept();
@@ -281,13 +284,6 @@ impl Copies {
         }
     }
 
-    /// Whether there is enough room on the device to go on, for this and for all
-    /// that the system has to write.
-    pub fn has_room(&self) -> Result<bool> {
-        let there = rustix::fs::statvfs(&self.directory).map_err(io::Error::from)?;
-        Ok(there.f_bavail.saturating_mul(there.f_frsize) > RESERVE)
-    }
-
     pub fn stop_for_room(&self) {
         let mut kept = self.kept();
         kept.under_way = None;
@@ -296,6 +292,10 @@ impl Copies {
 
     pub fn lacks_room(&self) -> bool {
         self.kept().has_no_room
+    }
+
+    pub fn wants(&self, book: &str) -> bool {
+        Self::is_wanted(&self.kept(), book)
     }
 
     fn is_wanted(kept: &Kept, book: &str) -> bool {
@@ -317,6 +317,7 @@ impl Copies {
         let mut kept = self.kept();
         let is_wanted = Self::is_wanted(&kept, book);
         kept.under_way = is_wanted.then(|| (book.to_owned(), pages));
+        kept.has_no_room = false;
         is_wanted
     }
 
@@ -325,6 +326,7 @@ impl Copies {
         // Held so that a book that is removed does not come back.
         let kept = self.kept();
         if Self::is_wanted(&kept, book) {
+            files::make_sure_of_room(&self.directory, picture.len() as u64)?;
             files::write(&self.place(book).join(index.to_string()), picture)?;
         }
         Ok(())
@@ -431,6 +433,10 @@ impl Copies {
             .collect();
         all.sort_by(|a, b| naming::order(&a.series.title, &b.series.title));
         all
+    }
+
+    pub fn search(&self, words: &str) -> Vec<Series> {
+        shelf::with_words(self.all().into_iter().map(|it| it.series), words)
     }
 
     pub fn details(&self, series: &str) -> Option<Details> {

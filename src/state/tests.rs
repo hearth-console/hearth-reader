@@ -186,7 +186,8 @@ fn a_book_that_is_closed_leads_back_to_its_series() {
     state.take_orders();
     close(&mut state);
     assert_eq!(state.page(), Page::Series);
-    assert_eq!(state.take_orders(), [Order::Settle]);
+    let close = Order::Close(id(DRIVES, "Blake 1"));
+    assert_eq!(state.take_orders(), [close, Order::Settle]);
 
     // Once the marks are made, what is shown is asked for again.
     state.learn(News::Settled);

@@ -69,6 +69,7 @@ Item {
     Hints {
         reader: root.reader
         metrics: root.metrics
+        note: root.view.count > 0 ? Words.trouble(root.view.trouble ?? "") : ""
         hints: {
             const back = {
                 button: HintBar.Back,

@@ -7,8 +7,7 @@ use std::time::{Duration, Instant};
 use crate::copies::Copies;
 use crate::server;
 use crate::shelf::{
-    self, Book, Cover, Details, Error, Inside, Library, Pages, Part, Progress, Result, Series,
-    Shelf,
+    Book, Cover, Details, Error, Inside, Library, Pages, Part, Progress, Result, Series, Shelf,
 };
 
 /// How long a server that did not answer is not asked for what is here: the
@@ -75,13 +74,7 @@ impl Shelf for Backed {
     }
 
     fn search(&self, words: &str) -> Result<Vec<Series>> {
-        self.ask(
-            |server| server.search(words),
-            |copies| {
-                let all = copies.all().into_iter().map(|details| details.series);
-                Some(shelf::with_words(all, words))
-            },
-        )
+        self.server.search(words)
     }
 
     fn details(&self, series: &str) -> Result<Details> {
@@ -128,7 +121,11 @@ impl Shelf for Backed {
         self.server.mark(book, progress)
     }
 
-    fn close(&self) {
-        self.server.close();
+    fn close(&self, book: &str) {
+        self.server.close(book);
+    }
+
+    fn retire(&self) {
+        self.server.retire();
     }
 }

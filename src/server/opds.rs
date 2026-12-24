@@ -11,8 +11,9 @@
 mod feed;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, Read, Seek, Write};
-use std::ops::Range;
+use std::io::{self, Read};
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -20,7 +21,10 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use ureq::http::Response;
-use ureq::http::header::{AUTHORIZATION, CONTENT_RANGE, RANGE, WWW_AUTHENTICATE};
+use ureq::http::header::{
+    AUTHORIZATION, CONTENT_RANGE, ETAG, HeaderName, IF_RANGE, LAST_MODIFIED, RANGE,
+    WWW_AUTHENTICATE,
+};
 use ureq::{Agent, Body, ResponseExt};
 use url::Url;
 
@@ -60,9 +64,7 @@ const MOST_FILES: usize = 2;
 /// The largest file of a book, in bytes.
 const LARGEST_FILE: u64 = 4 << 30;
 /// How much of a file is asked for at once, in bytes.
-const PIECE: u64 = 4 << 20;
-/// How many times a piece is asked for.
-const TRIES: usize = 3;
+const PIECE: u64 = 1 << 20;
 /// How long a file may take from a server that does not give it by pieces.
 const FILE_WITHIN: Duration = Duration::from_hours(1);
 
@@ -87,12 +89,12 @@ impl Client {
         &self,
         url: &Url,
         within: Duration,
-        range: Option<Range<u64>>,
+        headers: &[(HeaderName, String)],
     ) -> Result<Response<Body>> {
         let request = self.agent.get(url.as_str());
         let mut request = request.config().timeout_global(Some(within)).build();
-        if let Some(Range { start, end }) = range {
-            request = request.header(RANGE, format!("bytes={start}-{}", end - 1));
+        for (name, value) in headers {
+            request = request.header(name, value);
         }
         // A feed may lead to other servers, which are not told the password.
         let answer = match &self.key {
@@ -105,34 +107,88 @@ impl Client {
     }
 
     fn bytes(&self, url: &Url) -> Result<Vec<u8>> {
-        bytes(self.ask(url, ANSWER_WITHIN, None)?, LARGEST_ANSWER)
+        bytes(self.ask(url, ANSWER_WITHIN, &[])?, LARGEST_ANSWER)
     }
 
     fn feed(&self, url: &Url) -> Result<Feed> {
-        let answer = self.ask(url, ANSWER_WITHIN, None)?;
+        let answer = self.ask(url, ANSWER_WITHIN, &[])?;
         Feed::read(&bytes(answer, LARGEST_FEED)?, url).ok_or(Error::Unknown)
     }
 
-    /// The bytes of a file from `start`, and whether they are the last; `None`
-    /// when the server only gives it whole.
-    fn piece(&self, url: &Url, start: u64) -> Result<Option<(Vec<u8>, bool)>> {
-        let range = start..start + PIECE;
-        let answer = match self.ask(url, ANSWER_WITHIN, Some(range)) {
+    /// What comes after this part of a file; `None` when the server only gives the
+    /// whole, or has another one now.
+    fn piece(&self, url: &Url, part: &Partial) -> Result<Option<Piece>> {
+        let range = format!("bytes={}-{}", part.there, part.there + PIECE - 1);
+        let mut headers = vec![(RANGE, range)];
+        headers.extend(part.version.clone().map(|version| (IF_RANGE, version)));
+        let answer = match self.ask(url, ANSWER_WITHIN, &headers) {
             // There is nothing after the last piece.
-            Err(Error::Failed(ureq::Error::StatusCode(416))) if start > 0 => {
-                return Ok(Some((Vec::new(), true)));
+            Err(Error::Failed(ureq::Error::StatusCode(416))) if part.there > 0 => {
+                return Ok(Some(Piece::default()));
             }
             answer => answer?,
         };
         if answer.status() != 206 {
             return Ok(None);
         }
-        let range = answer.headers().get(CONTENT_RANGE);
-        let range = range.and_then(|it| it.to_str().ok()?.rsplit_once('/'));
-        let length: Option<u64> = range.and_then(|(_, length)| length.parse().ok());
-        let piece = bytes(answer, PIECE)?;
-        let is_last = length.is_some_and(|length| start + piece.len() as u64 >= length);
-        Ok(Some((piece, is_last)))
+        let header = |name| Some(answer.headers().get(name)?.to_str().ok()?.to_owned());
+        let range = header(CONTENT_RANGE);
+        let length = range.and_then(|range| range.rsplit_once('/')?.1.parse().ok());
+        // Only a strong one tells one file from another.
+        let version = header(ETAG).filter(|tag| !tag.starts_with("W/"));
+        Ok(Some(Piece {
+            version: version.or_else(|| header(LAST_MODIFIED)),
+            length,
+            bytes: bytes(answer, PIECE)?,
+        }))
+    }
+}
+
+/// Some bytes of a file on a server.
+#[derive(Default)]
+struct Piece {
+    bytes: Vec<u8>,
+    /// That of the whole file.
+    length: Option<u64>,
+    /// What tells this file from the one that may take its place.
+    version: Option<String>,
+}
+
+/// The start of a file, on this device.
+struct Partial {
+    /// It has no name, and goes away with the application.
+    file: std::fs::File,
+    directory: PathBuf,
+    there: u64,
+    version: Option<String>,
+}
+
+impl Partial {
+    fn new() -> io::Result<Self> {
+        let directory = files::cache().ok_or(io::ErrorKind::NotFound)?;
+        std::fs::create_dir_all(&directory)?;
+        Ok(Self {
+            file: tempfile::tempfile_in(&directory)?,
+            directory,
+            there: 0,
+            version: None,
+        })
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let there = self.there + bytes.len() as u64;
+        if there > LARGEST_FILE {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.file.write_all_at(bytes, self.there)?;
+        self.there = there;
+        Ok(())
+    }
+
+    fn restart(&mut self) -> io::Result<()> {
+        self.file.set_len(0)?;
+        (self.there, self.version) = (0, None);
+        Ok(())
     }
 }
 
@@ -273,21 +329,27 @@ pub struct Place {
     progress: Progress,
 }
 
-/// A book in its file, once it is there.
-type File = Arc<Mutex<Option<Archive>>>;
+/// The file of a book, as far as it is there.
+enum File {
+    Part(Partial),
+    Whole(Archive),
+}
+
+type Held = Arc<Mutex<Option<File>>>;
 
 pub struct Opds {
     client: Client,
     shelf: ShelfId,
     /// What tells the places of this reader from those of another.
     reader: String,
-    places: Mutex<Notes<Place>>,
+    /// `None` once nobody reads from it.
+    places: Mutex<Option<Notes<Place>>>,
     /// The books that were seen, by their ids, and the series of each.
     seen: Mutex<HashMap<String, (String, Entry)>>,
     /// Where the later parts of a feed are.
     parts: Mutex<HashMap<(Url, usize), Url>>,
     /// The last that was opened comes last.
-    files: Mutex<VecDeque<(String, File)>>,
+    files: Mutex<VecDeque<(String, Held)>>,
 }
 
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -307,7 +369,7 @@ impl Opds {
             client: Client::new(&account.address, &account.key)?,
             shelf,
             reader: format!("{} {}", account.address, account.name),
-            places: Mutex::new(places),
+            places: Mutex::new(Some(places)),
             seen: Mutex::default(),
             parts: Mutex::default(),
             files: Mutex::default(),
@@ -371,7 +433,8 @@ impl Opds {
 
     /// A book of a series, where the reader left it.
     fn book(&self, series: &Series, id: String, entry: Entry) -> Book {
-        let place = self.note(&entry).and_then(|it| lock(&self.places).of(&it));
+        let place = self.note(&entry);
+        let place = place.and_then(|note| lock(&self.places).as_ref()?.of(&note));
         let stream = entry.stream.as_ref();
         let told = stream.and_then(|stream| {
             let read = stream.last_read.filter(|read| *read > 0)?;
@@ -447,7 +510,8 @@ impl Opds {
         // A feed of what is new does not hold it for long.
         let kept = || {
             let places = lock(&self.places);
-            let mut kept = places.values().filter(|place| place.book == id);
+            let mut kept = places.iter().flat_map(Notes::values);
+            let mut kept = kept.by_ref().filter(|place| place.book == id);
             kept.next().map(|place| place.entry.clone())
         };
         let entry = found.or_else(kept).ok_or(shelf::Error::Gone)?;
@@ -463,74 +527,71 @@ impl Opds {
         url: &Url,
         act: impl FnOnce(&mut Archive) -> shelf::Result<T>,
     ) -> shelf::Result<T> {
-        let file = {
+        let held = {
             let mut files = lock(&self.files);
             let known = files.iter().position(|(book, _)| book == id);
             let opened = known.and_then(|index| files.remove(index));
-            let opened = opened.unwrap_or_else(|| (id.to_owned(), File::default()));
-            let file = Arc::clone(&opened.1);
+            let opened = opened.unwrap_or_else(|| (id.to_owned(), Held::default()));
+            let held = Arc::clone(&opened.1);
             files.push_back(opened);
             if files.len() > MOST_FILES {
                 files.pop_front();
             }
-            file
+            held
         };
         // The others that ask for it wait until it is there.
-        let mut file = lock(&file);
-        if let Some(archive) = &mut *file {
+        let mut file = lock(&held);
+        if let Some(File::Whole(archive)) = &mut *file {
             return act(archive);
         }
-        act(file.insert(self.download(id, url)?))
+        let mut part = match file.take() {
+            Some(File::Part(part)) => part,
+            _ => Partial::new()?,
+        };
+        if let Err(error) = self.download(&held, url, &mut part) {
+            *file = Some(File::Part(part));
+            return Err(error);
+        }
+        let mut archive = Archive::of(part.file)?;
+        let done = act(&mut archive);
+        *file = Some(File::Whole(archive));
+        done
     }
 
-    fn download(&self, id: &str, url: &Url) -> shelf::Result<Archive> {
-        let directory = files::cache().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        std::fs::create_dir_all(&directory)?;
-        // It has no name, and goes away with the application.
-        let mut file = tempfile::tempfile_in(directory)?;
-        let mut there = 0;
-        while let Some((piece, is_last)) = self.piece_again(url, there)? {
-            self.is_awaited(id)?;
-            file.write_all(&piece)?;
-            there += piece.len() as u64;
-            if is_last || piece.is_empty() {
-                return Archive::of(file);
+    /// Fetches what is not there yet.
+    fn download(&self, held: &Held, url: &Url, part: &mut Partial) -> shelf::Result<()> {
+        while let Some(piece) = self.client.piece(url, part)? {
+            self.make_sure_it_is_awaited(held)?;
+            part.version = piece.version;
+            if let Some(length) = piece.length {
+                files::make_sure_of_room(&part.directory, length.saturating_sub(part.there))?;
             }
-            if there > LARGEST_FILE {
-                return Err(shelf::Error::Damaged("it is too large".to_owned()));
+            part.write(&piece.bytes)?;
+            if piece.bytes.is_empty() || piece.length.is_some_and(|it| part.there >= it) {
+                return Ok(());
             }
         }
-        file.set_len(0)?;
-        file.rewind()?;
-        let mut answer = self.client.ask(url, FILE_WITHIN, None)?;
+        part.restart()?;
+        let mut answer = self.client.ask(url, FILE_WITHIN, &[])?;
+        let length = answer.body().content_length().unwrap_or_default();
+        files::make_sure_of_room(&part.directory, length)?;
         let body = answer.body_mut().with_config().limit(LARGEST_FILE);
         let mut body = body.reader();
         let mut some = vec![0; 1 << 16];
         loop {
-            self.is_awaited(id)?;
+            self.make_sure_it_is_awaited(held)?;
             let count = body.read(&mut some).map_err(ureq::Error::from);
             match count.map_err(Error::from)? {
-                0 => return Archive::of(file),
-                count => file.write_all(&some[..count])?,
+                0 => return Ok(()),
+                count => part.write(&some[..count])?,
             }
         }
     }
 
-    /// The same as [`Client::piece`], through the short absences of a server.
-    fn piece_again(&self, url: &Url, start: u64) -> Result<Option<(Vec<u8>, bool)>> {
-        for _ in 1..TRIES {
-            match self.client.piece(url, start) {
-                Err(Error::Unreachable(_)) if start > 0 => {}
-                answer => return answer,
-            }
-        }
-        self.client.piece(url, start)
-    }
-
-    /// Fails once nobody waits for the file of this book any more.
-    fn is_awaited(&self, id: &str) -> shelf::Result<()> {
+    /// Fails once nobody waits for this file any more.
+    fn make_sure_it_is_awaited(&self, held: &Held) -> shelf::Result<()> {
         let files = lock(&self.files);
-        let is_awaited = files.iter().any(|(book, _)| book == id);
+        let is_awaited = files.iter().any(|(_, file)| Arc::ptr_eq(file, held));
         is_awaited.then_some(()).ok_or(shelf::Error::Gone)
     }
 
@@ -575,7 +636,7 @@ impl Shelf for Opds {
     fn started(&self) -> shelf::Result<Vec<Book>> {
         let mut places: Vec<Place> = {
             let places = lock(&self.places);
-            let own = places.all().into_iter();
+            let own = places.iter().flat_map(Notes::all);
             let own = own.filter(|(note, _)| note.starts_with(&format!("{} ", self.reader)));
             let own = own.map(|(_, place)| place);
             own.filter(|place| place.progress != Progress::default())
@@ -724,11 +785,18 @@ impl Shelf for Opds {
             entry,
             progress,
         };
-        Ok(lock(&self.places).keep(&note, place)?)
+        let mut places = lock(&self.places);
+        let places = places.as_mut().ok_or(shelf::Error::Gone)?;
+        Ok(places.keep(&note, place)?)
     }
 
-    fn close(&self) {
+    fn close(&self, book: &str) {
+        lock(&self.files).retain(|(held, _)| held != book);
+    }
+
+    fn retire(&self) {
         lock(&self.files).clear();
+        *lock(&self.places) = None;
     }
 }
 

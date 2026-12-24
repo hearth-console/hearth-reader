@@ -43,6 +43,11 @@ impl Owed {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Forgets the marks of the books whose names start like this.
+    pub fn forget_all(&self, start: &str) -> io::Result<()> {
+        self.lock().forget_all(start)
+    }
+
     /// Where the reader is in a book, if they read it since the server told.
     pub fn newer(&self, book: &str, told: Progress) -> Option<Progress> {
         // A mark that was taken off has no time, and is the last thing done.
@@ -102,7 +107,7 @@ impl Teller {
             };
             if let Err(error) = &shelf.mark(&book.id, progress) {
                 warn!(%error, "the server does not know where the reader is");
-                if concerns_all(error) {
+                if error.is_passing(&*shelf) {
                     return self.end(has_heard, false);
                 }
                 if !is_final(error) {
@@ -128,14 +133,6 @@ impl Teller {
         }
         is_all_told
     }
-}
-
-/// Whether the server would say the same of any other book.
-fn concerns_all(error: &shelf::Error) -> bool {
-    matches!(
-        error,
-        shelf::Error::Server(server::Error::Unreachable(_) | server::Error::Refused)
-    )
 }
 
 /// Whether the server would never answer otherwise: it does not have the book

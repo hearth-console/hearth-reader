@@ -1,5 +1,6 @@
 //! Performs the orders of the state, on threads: servers and drives are slow.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -91,6 +92,8 @@ struct Desk {
     habits: Mutex<Notes<Habit>>,
     owed: Arc<Owed>,
     copier: Copier,
+    /// The books that the reader reads, or waits for.
+    opened: Mutex<HashSet<shelf::Key>>,
     tell: Tell,
 }
 
@@ -128,6 +131,7 @@ impl Workers {
             shelves,
             kept,
             habits: Mutex::new(habits),
+            opened: Mutex::default(),
             tell,
         });
         let (slow, orders) = mpsc::channel();
@@ -158,9 +162,13 @@ impl Workers {
     }
 
     pub fn send(&self, order: Order) {
+        if let Order::Close(book) = &order {
+            self.desk.opened().remove(book);
+        }
         let to = match order {
             Order::Mark(..)
             | Order::Settle
+            | Order::Close(_)
             | Order::Habit(..)
             | Order::Keep(_)
             | Order::Copy(..)
@@ -180,6 +188,7 @@ impl Workers {
     }
 
     fn open(&self, book: shelf::Key, series: shelf::Key) {
+        self.desk.opened().insert(book.clone());
         let desk = Arc::clone(&self.desk);
         let opening = thread::Builder::new().name("opening".to_owned());
         let opening = opening.spawn(move || {
@@ -211,6 +220,10 @@ impl Desk {
         self.habits.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn opened(&self) -> MutexGuard<'_, HashSet<shelf::Key>> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn perform(&self, order: Order) -> Option<News> {
         let shelf = |id: ShelfId| self.shelves.of(id);
         Some(match order {
@@ -233,8 +246,8 @@ impl Desk {
                 }
             }
             Order::Search(words) => {
-                let found = self.search(&words);
-                News::Search(words, found)
+                let (found, failure) = self.shelves.search(&words);
+                News::Search(words, found, failure)
             }
             Order::Details(request, key) => {
                 let mut inside = shelf(key.shelf).and_then(|it| it.open(&key.id));
@@ -300,6 +313,7 @@ impl Desk {
     ) -> shelf::Result<()> {
         let copies = self.shelves.copies(id).ok_or(shelf::Error::Gone)?;
         let changed = change(&copies);
+        self.shelves.stop_unwanted();
         self.tell_copies(id);
         self.copier.wake();
         changed
@@ -337,20 +351,16 @@ impl Desk {
         }
     }
 
-    /// What all the shelves have; a failure only when none answers.
-    fn search(&self, words: &str) -> shelf::Result<Vec<shelf::Series>> {
-        let mut found = Vec::new();
-        let mut failure = None;
-        for shelf in self.shelves.all() {
-            match shelf.search(words) {
-                Ok(series) => found.extend(series),
-                Err(error) => failure = Some(error),
-            }
+    fn sign_out(&self) -> shelf::Result<()> {
+        self.keep(ACCOUNT, &None::<Account>);
+        let catalogue = self.shelves.catalogue();
+        self.shelves.unlink()?;
+        // The server does not know them, and their names may hold its key.
+        if let Some(catalogue) = catalogue {
+            self.owed.forget_all(&catalogue)?;
+            self.habits().forget_all(&catalogue)?;
         }
-        match failure {
-            Some(error) if found.is_empty() => Err(error),
-            _ => Ok(found),
-        }
+        Ok(())
     }
 
     fn keep(&self, file: &str, content: &impl serde::Serialize) {
@@ -387,10 +397,7 @@ impl Desk {
                     self.change_copies(series.shelf, |it| it.drop_series(&series.id))
                 }
                 Order::Link(account) => self.link(account),
-                Order::SignOut => {
-                    self.keep(ACCOUNT, &None::<Account>);
-                    self.shelves.unlink().map_err(shelf::Error::from)
-                }
+                Order::SignOut => self.sign_out(),
                 Order::Habit(series, habit) => self
                     .shelves
                     .lasting_name(&series)
@@ -400,8 +407,17 @@ impl Desk {
                     self.keep(PREFERENCES, &preferences);
                     Ok(())
                 }
+                Order::Close(book) => {
+                    // The reader may have opened it again in the meantime.
+                    let shelf = self.shelves.of(book.shelf);
+                    if let Ok(shelf) = shelf
+                        && !self.opened().contains(&book)
+                    {
+                        shelf.close(&book.id);
+                    }
+                    Ok(())
+                }
                 Order::Settle => {
-                    self.shelves.close_books();
                     (self.tell)(News::Settled);
                     Ok(())
                 }

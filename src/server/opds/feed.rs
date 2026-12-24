@@ -200,8 +200,8 @@ impl Feed {
                 }
                 _ => {}
             }
-            // What is written with marks in it is one text.
-            if within.len() < 3 {
+            // A title may be written with marks in it.
+            if !within.iter().any(|it| it == "title") {
                 text.clear();
             }
             if !is_empty {
@@ -302,7 +302,7 @@ mod tests {
               <entry><id>more</id><title type="html">The <b>others</b></title>
                 <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/opds/more"/>
               </entry>
-              <entry><id>1</id><title>Volume 1</title><author><name>Edgar</name></author>
+              <entry><id>1</id><title>Volume 1</title><author><uri>/edgar</uri><name>Edgar</name></author>
                 <link rel="http://opds-spec.org/image/thumbnail" href="/small"/>
                 <link rel="http://opds-spec.org/image" href="/cover?a=1&amp;b=2"/>
                 <link rel="http://opds-spec.org/acquisition" type="application/x-cbz" href="1.cbz"/>

@@ -79,8 +79,11 @@ impl Work {
             && let Some((series, book)) = copies.next()
         {
             let copied = self.copy(&*server, &copies, &series, &book);
-            server.close();
-            let is_later = matches!(&copied, Err(Stop::Error(error)) if is_for_later(error));
+            let is_later = matches!(&copied, Err(Stop::Error(error)) if error.is_passing(&*server));
+            // What is there of its file is of use the next time.
+            if !is_later {
+                server.close(&book);
+            }
             match copied {
                 Ok(()) | Err(Stop::Unwanted) => {}
                 Err(Stop::Closed) => return true,
@@ -116,17 +119,18 @@ impl Work {
         series: &str,
         book: &str,
     ) -> std::result::Result<(), Stop> {
-        if !copies.has_room()? {
-            return Err(Stop::Full);
+        if !copies.reach(book, 0) {
+            return Err(Stop::Unwanted);
         }
         for cover in [
             Cover::Series(series.to_owned()),
             Cover::Book(book.to_owned()),
         ] {
             if !copies.has_cover(&cover) {
-                match server.cover(&cover) {
-                    Ok(picture) => copies.put_cover(&cover, checked(&picture)?)?,
-                    Err(error) if is_for_later(&error) => return Err(error.into()),
+                let picture = server.cover(&cover);
+                match picture.and_then(checked) {
+                    Ok(picture) => copies.put_cover(&cover, &picture)?,
+                    Err(error) if error.is_passing(server) => return Err(error.into()),
                     // It is read as well without it.
                     Err(error) => debug!(%error, "a book has no cover"),
                 }
@@ -145,21 +149,17 @@ impl Work {
                 }
             }
             if !copies.has_page(book, index) {
-                if !copies.has_room()? {
-                    return Err(Stop::Full);
-                }
-                let page = server.page(book, index)?;
-                copies.put_page(book, index, checked(&page)?)?;
+                let page = checked(server.page(book, index)?)?;
+                copies.put_page(book, index, &page)?;
             }
         }
         Ok(copies.finish(series, book, pages)?)
     }
 }
 
-/// Something else than the server may have answered, such as the page where one
-/// signs in to a network.
-fn checked(picture: &[u8]) -> Result<&[u8]> {
-    match image::guess_format(picture) {
+/// What is not a picture would be kept for good.
+fn checked(picture: Vec<u8>) -> Result<Vec<u8>> {
+    match image::guess_format(&picture) {
         Ok(_) => Ok(picture),
         Err(error) => Err(Error::Damaged(error.to_string())),
     }
@@ -171,9 +171,4 @@ fn pages(server: &dyn Shelf, book: &str) -> Result<Pages> {
         return Err(Error::Damaged("there is no page in it".to_owned()));
     }
     Ok(pages)
-}
-
-/// Whether nothing is wrong with the book itself.
-fn is_for_later(error: &Error) -> bool {
-    matches!(error, Error::Server(error) if error.is_passing())
 }

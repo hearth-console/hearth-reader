@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use ureq::http::Response;
+use ureq::http::header::CONTENT_TYPE;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, RequestBuilder, ResponseExt};
 
@@ -391,11 +392,16 @@ impl Site {
     }
 }
 
-/// An address that leads to another one does not do what it was asked.
+/// An address that leads to another one does not do what it was asked, and a page
+/// of the web is not the server: it may be where one signs in to a network.
 fn answered(answer: std::result::Result<Response<Body>, ureq::Error>) -> Result<Response<Body>> {
     let answer = answer?;
     if answer.status().is_redirection() {
         return Err(Error::Failed(ureq::Error::TooManyRedirects));
+    }
+    let kind = answer.headers().get(CONTENT_TYPE);
+    if kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/html")) {
+        return Err(Error::Unknown);
     }
     Ok(answer)
 }

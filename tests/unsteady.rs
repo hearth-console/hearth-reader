@@ -103,6 +103,8 @@ fn komga(first: &str) -> Answer {
         plain(200, r#"{"isClaimed":true}"#)
     } else if first.starts_with("post /api/v2/users/me/api-keys") {
         plain(200, r#"{"key":"the key"}"#)
+    } else if first.starts_with("get /api/v1/libraries") {
+        plain(200, "[]")
     } else {
         plain(204, "")
     }
@@ -357,7 +359,8 @@ fn a_copied_book_is_read_without_its_server() -> TestResult {
     );
     let cover = shelf.cover(&Cover::Series("blake".to_owned()))?;
     assert_eq!(cover, picture("/api/v1/series/blake/thumbnail"));
-    assert_eq!(shelf.search("bla")?.len(), 1);
+    let (found, failure) = shelves.search("bla");
+    assert!(found.len() == 1 && failure.is_some());
     assert!(shelf.page("book-2", 0).is_err());
 
     copies.drop_books("blake", &[book])?;
@@ -482,6 +485,85 @@ fn a_book_without_a_cover_is_copied_from_a_catalogue() -> TestResult {
     copy_until(&owing.shelves, &copies, |it| {
         it.states()[&book] == Copy::Whole
     })
+}
+
+#[test]
+fn what_answers_in_place_of_the_server_is_not_believed() -> TestResult {
+    let portals: [Answer; 2] = [
+        plain(404, "not here"),
+        (200, "Content-Type: text/html".to_owned(), b"<html>".into()),
+    ];
+    for portal in portals {
+        let is_portal = Arc::new(AtomicBool::new(false));
+        let is_there = Arc::clone(&is_portal);
+        let (server, asked) = serve(move |first| {
+            if is_there.load(Ordering::Relaxed) {
+                portal.clone()
+            } else {
+                blake(first)
+            }
+        })?;
+        let owing = Owing::new()?;
+        let account = sign_in(server)?;
+        let id = owing.shelves.link(&account)?;
+        let (shelf, copies) = (owing.shelves.of(id)?, owing.shelves.copies(id));
+        let copies = copies.ok_or("no copies")?;
+        let details = shelf.details("blake")?;
+        let book = details.books[0].key.clone();
+
+        is_portal.store(true, Ordering::Relaxed);
+        copies.want(&details, std::slice::from_ref(&book))?;
+        copy_until(&owing.shelves, &copies, |it| {
+            it.states()[&book] != Copy::Waiting || asked.try_iter().count() > 0
+        })?;
+        assert_eq!(copies.states()[&book], Copy::Waiting);
+        owing.run(&account, &["book-1"])?;
+        for _ in asked.try_iter() {}
+
+        // Both are done once the server itself is back.
+        is_portal.store(false, Ordering::Relaxed);
+        owing.run(&account, &[])?;
+        assert_eq!(marked(&asked), ["book-1"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_is_fetched_from_where_it_was_left() -> TestResult {
+    let mut pictures = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    let plain_file =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    pictures.start_file("1.png", plain_file)?;
+    pictures.write_all(&picture(&"a".repeat(5 << 19)))?;
+    let file = pictures.finish()?.into_inner();
+    let has_left = AtomicBool::new(false);
+    let (server, asked) = serve_asked(move |asked| {
+        if !asked[0].starts_with("get /1 ") {
+            return closed_catalogue(asked);
+        }
+        let range = asked.iter().find_map(|it| it.strip_prefix("range: bytes="));
+        let range = range.and_then(|it| it.split_once('-'));
+        let bounds = range.and_then(|(a, b)| Some((a.parse().ok()?, b.parse::<usize>().ok()?)));
+        let Some((start, end)): Option<(usize, usize)> = bounds else {
+            return plain(500, "");
+        };
+        // Once, before the end.
+        if start > 0 && !has_left.swap(true, Ordering::Relaxed) {
+            return plain(AWAY, "");
+        }
+        let end = (end + 1).min(file.len());
+        let header = format!("Content-Range: bytes {start}-{}/{}", end - 1, file.len());
+        (206, header, file[start..end].to_vec())
+    })?;
+    let state = tempfile::tempdir()?;
+    let shelf = server::open(&sign_in(server)?, 1, &state.path().join("read.json"))?;
+    let library = shelf.libraries()?.remove(0).id;
+    let book = shelf.latest(Some(&library))?.series.remove(0).key.id;
+    assert!(shelf.pages(&book).is_err());
+    assert_eq!(shelf.pages(&book)?.sizes, [None]);
+    let is_start = |it: &Asked| it.iter().any(|line| line.starts_with("range: bytes=0-"));
+    assert_eq!(asked.try_iter().filter(is_start).count(), 1);
+    Ok(())
 }
 
 #[test]

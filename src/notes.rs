@@ -70,6 +70,12 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
         self.write()
     }
 
+    /// Forgets all those whose names start like this.
+    pub fn forget_all(&mut self, start: &str) -> io::Result<()> {
+        self.notes.retain(|name, _| !name.starts_with(start));
+        self.write()
+    }
+
     fn write(&mut self) -> io::Result<()> {
         self.is_written = false;
         files::keep(&self.file, &self.notes)?;

@@ -83,7 +83,7 @@ impl Drives {
         }
         *lock(&self.folders) = Arc::new(folders);
         // A drive that is unplugged is not held.
-        Shelf::close(self);
+        *lock(&self.opened) = None;
     }
 
     /// Follows the drives, and calls `changed` each time that one came or went,
@@ -404,9 +404,10 @@ impl Shelf for Drives {
         Ok(())
     }
 
-    /// The drive of the book that was read can be unmounted.
-    fn close(&self) {
-        *lock(&self.opened) = None;
+    /// The drive of the book can be unmounted then.
+    fn close(&self, book: &str) {
+        let path = self.path(book).ok();
+        lock(&self.opened).take_if(|(opened, _)| path.is_none_or(|path| path == *opened));
     }
 }
 
@@ -457,7 +458,7 @@ mod tests {
         drives.pages(&book)?;
         assert!(is_held());
         // A page that is read late does not open it again.
-        drives.close();
+        drives.close(&book);
         drives.page(&book, 0)?;
         assert!(!is_held());
         Ok(())

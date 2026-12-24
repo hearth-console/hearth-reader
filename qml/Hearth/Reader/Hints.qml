@@ -9,12 +9,14 @@ Item {
     required property Reader reader
     required property Metrics metrics
     required property var hints
+    // What else there is to know about the page.
+    property string note: ""
 
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: parent.bottom
     height: 140 * metrics.unit
-    visible: !reader.touch
+    visible: !reader.touch || note !== ""
 
     Rectangle {
         anchors.fill: parent
@@ -30,7 +32,22 @@ Item {
         }
     }
 
+    UiText {
+        anchors.left: parent.left
+        anchors.leftMargin: root.metrics.marginX
+        anchors.right: bar.left
+        anchors.rightMargin: root.metrics.space5
+        anchors.verticalCenter: bar.verticalCenter
+        elide: Text.ElideRight
+        metrics: root.metrics
+        textStyle: UiText.Label
+        text: root.note
+    }
+
     HintBar {
+        id: bar
+
+        visible: !root.reader.touch
         anchors.right: parent.right
         anchors.rightMargin: root.metrics.marginX
         metrics: root.metrics

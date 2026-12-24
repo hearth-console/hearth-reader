@@ -1,0 +1,326 @@
+//! The servers of comics. Each kind has a module of its own, and nothing else
+//! speaks to a server, nor reads its vocabulary.
+
+pub mod kavita;
+pub mod komga;
+
+use std::fmt;
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use ureq::http::Response;
+use ureq::tls::{RootCerts, TlsConfig};
+use ureq::{Agent, Body, RequestBuilder};
+
+use crate::shelf::{Shelf, ShelfId};
+
+/// How the application names itself to a server.
+const NAME: &str = "Hearth Reader";
+/// A server on the other side of the room answers well before.
+const CONNECT_WITHIN: Duration = Duration::from_secs(5);
+/// A page of a book that a slow machine has to unpack.
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+/// Larger than any page of a book, in bytes.
+const LARGEST_ANSWER: u64 = 128 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// It is off, or on another network.
+    #[error("the server cannot be reached: {0}")]
+    Unreachable(#[source] ureq::Error),
+    /// Its certificate is not one that the system accepts.
+    #[error("the server cannot be trusted: {0}")]
+    Untrusted(#[source] ureq::Error),
+    /// The password is wrong, or the reader was signed out.
+    #[error("the server does not let this reader in")]
+    Refused,
+    /// It does not have what the application asks for.
+    #[error("the server is too old")]
+    TooOld,
+    #[error("no known server answers at this address")]
+    Unknown,
+    #[error("the server failed: {0}")]
+    Failed(#[source] ureq::Error),
+}
+
+impl From<ureq::Error> for Error {
+    fn from(error: ureq::Error) -> Self {
+        match error {
+            ureq::Error::StatusCode(401 | 403) => Self::Refused,
+            ureq::Error::Io(ref refused) if refuses_certificate(refused) => Self::Untrusted(error),
+            ureq::Error::Io(_)
+            | ureq::Error::Timeout(_)
+            | ureq::Error::HostNotFound
+            | ureq::Error::ConnectionFailed => Self::Unreachable(error),
+            _ => Self::Failed(error),
+        }
+    }
+}
+
+fn refuses_certificate(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|error| error.downcast_ref())
+        .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    Komga,
+    Kavita,
+}
+
+impl Kind {
+    const ALL: [Self; 2] = [Self::Komga, Self::Kavita];
+
+    /// The port that it listens to unless its owner changed it.
+    fn port(self) -> u16 {
+        match self {
+            Self::Komga => 25600,
+            Self::Kavita => 5000,
+        }
+    }
+
+    fn answers(self, site: &Site) -> Result<bool> {
+        match self {
+            Self::Komga => komga::answers(site),
+            Self::Kavita => kavita::answers(site),
+        }
+    }
+}
+
+/// A server that was found, before anyone signs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub kind: Kind,
+    /// Without a slash at its end.
+    pub address: String,
+}
+
+/// A reader who is signed in, to be kept from one run to the next.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub kind: Kind,
+    pub address: String,
+    pub name: String,
+    /// Stands for the password, which is not kept.
+    key: String,
+}
+
+impl fmt::Debug for Account {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Never the key: this may end up in a journal.
+        write!(formatter, "{:?} at {}", self.kind, self.address)
+    }
+}
+
+/// Looks for a server at the address that the reader typed, which may lack what
+/// people leave out: "http://", and the port.
+pub fn find(typed: &str) -> Result<Found> {
+    let typed = typed.trim().trim_end_matches('/');
+    let mut failure = None;
+    let mut is_something_there = false;
+    for (kinds, address) in candidates(typed) {
+        let site = Site::new(&address, None);
+        for kind in kinds {
+            match kind.answers(&site) {
+                Ok(true) => return Ok(Found { kind, address }),
+                Ok(false) => is_something_there = true,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    // Nor would another kind be reached there.
+                    break;
+                }
+            }
+        }
+    }
+    Err(failure
+        .filter(|_| !is_something_there)
+        .unwrap_or(Error::Unknown))
+}
+
+/// The addresses to try, and the kinds to look for at each.
+fn candidates(typed: &str) -> Vec<(Vec<Kind>, String)> {
+    let all = || Kind::ALL.to_vec();
+    if typed.contains("://") {
+        return vec![(all(), typed.to_owned())];
+    }
+    let host = typed.split('/').next().unwrap_or(typed);
+    // An IPv6 address is between brackets.
+    let has_port = host
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    if has_port {
+        return vec![
+            (all(), format!("http://{typed}")),
+            (all(), format!("https://{typed}")),
+        ];
+    }
+    let path = &typed[host.len()..];
+    Kind::ALL
+        .into_iter()
+        .map(|kind| (vec![kind], format!("http://{host}:{}{path}", kind.port())))
+        .chain([
+            (all(), format!("https://{typed}")),
+            (all(), format!("http://{typed}")),
+        ])
+        .collect()
+}
+
+/// Signs a reader in.
+pub fn sign_in(found: &Found, name: &str, password: &str) -> Result<Account> {
+    let site = Site::new(&found.address, None);
+    let key = match found.kind {
+        Kind::Komga => komga::sign_in(&site, name, password)?,
+        Kind::Kavita => kavita::sign_in(&site, name, password)?,
+    };
+    Ok(Account {
+        kind: found.kind,
+        address: found.address.clone(),
+        name: name.to_owned(),
+        key,
+    })
+}
+
+/// What the reader of this account can read.
+pub fn open(account: &Account, shelf: ShelfId) -> Arc<dyn Shelf> {
+    let site = Site::new(&account.address, Some(&account.key));
+    match account.kind {
+        Kind::Komga => Arc::new(komga::Komga::new(site, shelf)),
+        Kind::Kavita => Arc::new(kavita::Kavita::new(site, &account.key, shelf)),
+    }
+}
+
+/// Where a server is, and the key that opens it. Its calls block.
+struct Site {
+    agent: Agent,
+    address: String,
+    key: Option<String>,
+}
+
+impl Site {
+    fn new(address: &str, key: Option<&str>) -> Self {
+        let agent = Agent::config_builder()
+            .timeout_connect(Some(CONNECT_WITHIN))
+            .timeout_global(Some(ANSWER_WITHIN))
+            .user_agent(NAME)
+            .tls_config(
+                TlsConfig::builder()
+                    // A server at home may have a certificate of its owner's own.
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
+            .build()
+            .into();
+        Self {
+            agent,
+            address: address.to_owned(),
+            key: key.map(str::to_owned),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/{path}", self.address)
+    }
+
+    /// Both kinds of servers read the key in this header.
+    fn signed<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
+        match &self.key {
+            Some(key) => request.header("X-API-Key", key),
+            None => request,
+        }
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T> {
+        read(self.ask(path, query)?)
+    }
+
+    /// The file of a picture.
+    fn picture(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>> {
+        bytes(self.ask(path, query)?)
+    }
+
+    fn ask(&self, path: &str, query: &[(&str, &str)]) -> Result<Response<Body>> {
+        let request = self.signed(self.agent.get(self.url(path)));
+        // Servers convert to these what the application could not show.
+        let accepted = "application/json, image/jpeg, image/png, image/webp, image/gif";
+        let request = request
+            .header("Accept", accepted)
+            .query_pairs(query.iter().copied());
+        Ok(request.call()?)
+    }
+
+    fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &impl Serialize,
+    ) -> Result<T> {
+        read(self.send(path, query, body)?)
+    }
+
+    fn send(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &impl Serialize,
+    ) -> Result<Response<Body>> {
+        let request = self.signed(self.agent.post(self.url(path)));
+        Ok(request.query_pairs(query.iter().copied()).send_json(body)?)
+    }
+}
+
+fn bytes(mut answer: Response<Body>) -> Result<Vec<u8>> {
+    let body = answer.body_mut().with_config().limit(LARGEST_ANSWER);
+    Ok(body.read_to_vec()?)
+}
+
+fn read<T: DeserializeOwned>(answer: Response<Body>) -> Result<T> {
+    Ok(serde_json::from_slice(&bytes(answer)?).map_err(ureq::Error::Json)?)
+}
+
+/// What a site answers without a key at a path that only one kind has; `None`
+/// if it does not have it either.
+fn probe(site: &Site, path: &str) -> Result<Option<Vec<u8>>> {
+    match site.ask(path, &[]) {
+        Ok(answer) => Ok(Some(bytes(answer)?)),
+        Err(error @ (Error::Unreachable(_) | Error::Untrusted(_))) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_may_lack_what_people_leave_out() {
+        let addresses = |typed| {
+            let candidates = candidates(typed).into_iter();
+            candidates.map(|(_, address)| address).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            addresses("https://comics.home/k"),
+            ["https://comics.home/k"]
+        );
+        assert_eq!(
+            addresses("nas:8080/komga"),
+            ["http://nas:8080/komga", "https://nas:8080/komga"]
+        );
+        assert_eq!(
+            addresses("[fe80::1]"),
+            [
+                "http://[fe80::1]:25600",
+                "http://[fe80::1]:5000",
+                "https://[fe80::1]",
+                "http://[fe80::1]"
+            ]
+        );
+    }
+}

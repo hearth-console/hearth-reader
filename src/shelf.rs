@@ -1,0 +1,216 @@
+//! What there is to read, in the application's own words, and where it comes
+//! from: a server, or the drives.
+
+use jiff::Timestamp;
+
+use crate::naming::Name;
+use crate::server;
+
+/// Where something comes from: an index in the list of the shelves.
+pub type ShelfId = usize;
+
+/// What tells one series or book from the others. The `id` only has letters,
+/// digits and hyphens.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub shelf: ShelfId,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Library {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Series {
+    pub key: Key,
+    pub title: String,
+    /// How many books the reader has not finished, where it is known.
+    pub unread: Option<usize>,
+}
+
+/// A volume, an issue or a chapter: what is opened at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Book {
+    pub key: Key,
+    pub series: Key,
+    pub series_title: String,
+    pub name: Name,
+    /// How many there are.
+    pub pages: usize,
+    pub progress: Progress,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The page to come back to, from 0.
+    pub page: usize,
+    pub finished: bool,
+    pub at: Option<Timestamp>,
+}
+
+impl Progress {
+    pub fn is_started(&self) -> bool {
+        self.page > 0 && !self.finished
+    }
+}
+
+/// Which way the pages go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Flow {
+    LeftToRight,
+    /// As manga is read.
+    RightToLeft,
+    /// One long strip, as webtoons are.
+    Down,
+}
+
+/// A series, and what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Details {
+    pub series: Series,
+    pub authors: Vec<String>,
+    pub summary: String,
+    /// `None` when nothing tells.
+    pub flow: Option<Flow>,
+    pub books: Vec<Book>,
+}
+
+impl Details {
+    /// The book to go on with, and `None` when there is none at all: the one
+    /// that was read last if it is not finished, or else the first that is not
+    /// finished after the last one that is.
+    pub fn next(&self) -> Option<usize> {
+        let started = self.books.iter().enumerate();
+        let started = started
+            .filter(|(_, book)| book.progress.is_started())
+            .max_by_key(|(_, book)| book.progress.at)
+            .map(|(index, _)| index);
+        let after = self.books.iter().rposition(|book| book.progress.finished);
+        let after = after.map_or(0, |last| last + 1);
+        started
+            .or_else(|| (after < self.books.len()).then_some(after))
+            .or_else(|| self.books.iter().position(|book| !book.progress.finished))
+            .or_else(|| (!self.books.is_empty()).then_some(0))
+    }
+}
+
+/// The width and the height of a page, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a book shows before its first picture is read. A page whose size is not
+/// known is taken for an upright one until it is there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pages {
+    pub sizes: Vec<Option<Size>>,
+    /// What the book itself tells, where the series does not.
+    pub flow: Option<Flow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Cover {
+    Series(String),
+    Book(String),
+}
+
+/// Some of the series of a library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub series: Vec<Series>,
+    /// Whether there are more.
+    pub more: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Server(#[from] server::Error),
+    /// The drive may be gone.
+    #[error("the file cannot be read: {0}")]
+    File(#[from] std::io::Error),
+    #[error("the file is damaged: {0}")]
+    Damaged(String),
+    #[error("it is not there any more")]
+    Gone,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Its calls block, and may be made from several threads.
+pub trait Shelf: Send + Sync {
+    fn libraries(&self) -> Result<Vec<Library>>;
+    /// The books under way, and those that come after one that is finished; the
+    /// last read first.
+    fn started(&self) -> Result<Vec<Book>>;
+    /// The last series that changed in a library, or in all of them.
+    fn latest(&self, library: Option<&str>) -> Result<Part>;
+    /// All the series of a library, in alphabetical order, by parts counted
+    /// from 0.
+    fn all(&self, library: Option<&str>, part: usize) -> Result<Part>;
+    fn search(&self, words: &str) -> Result<Vec<Series>>;
+    fn details(&self, series: &str) -> Result<Details>;
+    fn pages(&self, book: &str) -> Result<Pages>;
+    /// The file of the picture of a page, from 0.
+    fn page(&self, book: &str, index: usize) -> Result<Vec<u8>>;
+    fn cover(&self, of: &Cover) -> Result<Vec<u8>>;
+    fn mark(&self, book: &str, progress: Progress) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn details(books: &[(usize, bool, i64)]) -> Details {
+        let key = |id: &str| Key {
+            shelf: 0,
+            id: id.to_owned(),
+        };
+        let series = Series {
+            key: key("series"),
+            title: String::new(),
+            unread: None,
+        };
+        let books = books.iter().map(|&(page, finished, at)| Book {
+            key: key("book"),
+            series: series.key.clone(),
+            series_title: String::new(),
+            name: Name::default(),
+            pages: 10,
+            progress: Progress {
+                page,
+                finished,
+                at: Timestamp::from_second(at).ok(),
+            },
+        });
+        Details {
+            books: books.collect(),
+            series,
+            authors: Vec::new(),
+            summary: String::new(),
+            flow: None,
+        }
+    }
+
+    #[test]
+    fn the_next_book_is_the_one_under_way_or_the_one_after() {
+        assert_eq!(details(&[]).next(), None);
+        assert_eq!(details(&[(0, false, 0), (0, false, 0)]).next(), Some(0));
+        assert_eq!(details(&[(9, true, 5), (0, false, 0)]).next(), Some(1));
+        // Two are under way: the one that was read last.
+        assert_eq!(details(&[(2, false, 9), (3, false, 4)]).next(), Some(0));
+        // A chapter that was skipped is only offered once the rest is read.
+        assert_eq!(
+            details(&[(0, false, 0), (9, true, 5), (0, false, 0)]).next(),
+            Some(2)
+        );
+        assert_eq!(details(&[(0, false, 0), (9, true, 5)]).next(), Some(0));
+        assert_eq!(details(&[(9, true, 5)]).next(), Some(0));
+    }
+}

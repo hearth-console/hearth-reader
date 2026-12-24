@@ -1,0 +1,58 @@
+name: Install packages
+description: >-
+  Installs Ubuntu packages from a cache. The mirror of the hosted runners is at
+  times a hundred times slower than usual, which can hold a job until its limit.
+
+inputs:
+  packages:
+    description: The packages, separated by spaces
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The image of the runner decides which dependencies are missing and, with
+    # them, what to keep.
+    - id: key
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        packages=$(printf '%s\n' $PACKAGES | sort --unique | sha256sum | cut --characters=1-16)
+        echo "key=packages-$ImageOS-$ImageVersion-$packages" >> "$GITHUB_OUTPUT"
+
+    - id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/packages
+        key: ${{ steps.key.outputs.key }}
+
+    - name: Install
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        KEPT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        directory="$RUNNER_TEMP/packages"
+        apt=(
+          sudo apt-get --yes --no-install-recommends
+          --option "Dir::State::Lists=$directory/lists"
+          --option "Dir::Cache::Archives=$directory/archives"
+          --option APT::Keep-Downloaded-Packages=true
+        )
+        if [ "$KEPT" = true ]; then
+          "${apt[@]}" install --no-download $PACKAGES
+        else
+          mkdir --parents "$directory"/{lists,archives}/partial
+          "${apt[@]}" update
+          "${apt[@]}" install $PACKAGES
+          # apt keeps some directories to itself.
+          sudo chown --recursive "$USER" "$directory"
+        fi
+
+    # Saved on main only, where every branch finds it.
+    - if: ${{ github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/packages
+        key: ${{ steps.key.outputs.key }}

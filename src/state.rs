@@ -1,0 +1,981 @@
+//! Which page of the application is open, what has the focus on it, and what
+//! the reader asks for, without Qt, files or servers.
+
+mod home;
+mod typing;
+
+use hearth_controller::buttons::{Button, Repeat};
+use hearth_design::navigation::Direction;
+use hearth_design::text_entry::Arrangement;
+
+use crate::reading::{Beside, Control, Habit, Reading, Wish};
+use crate::server::{self, Account, Found};
+use crate::shelf::{self, Book, Details, Library, Pages, Part, Progress, Series, ShelfId, Size};
+
+use home::notice;
+pub use home::{Home, Notice, Row, Top};
+pub use typing::{Asking, Question, Trouble};
+
+/// The shelf of the drives, which is always there.
+pub const DRIVES: ShelfId = 0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Home,
+    /// All the series of a library, or those that a search found.
+    Grid,
+    Series,
+    Reading,
+    /// The reader types.
+    Asking,
+    Settings,
+}
+
+/// What the state asks of the threads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Order {
+    /// The rows of the home screen that come from this shelf.
+    Home(ShelfId),
+    Part {
+        shelf: ShelfId,
+        library: Option<String>,
+        part: usize,
+    },
+    Search(String),
+    Details(shelf::Key),
+    /// The pages of a book, and how its series was read last.
+    Pages {
+        book: shelf::Key,
+        series: shelf::Key,
+    },
+    Mark(shelf::Key, Progress),
+    /// Says so once all the marks before are made.
+    Settle,
+    Find(String),
+    SignIn {
+        found: Found,
+        name: String,
+        password: String,
+    },
+    SignOut,
+    /// Keep what the reader chose for this series.
+    Habit(shelf::Key, Habit),
+    Keep(Preferences),
+}
+
+/// What came of the orders.
+#[derive(Debug)]
+pub enum News {
+    /// A drive came or went.
+    Drives,
+    Home(ShelfId, shelf::Result<HomeRows>),
+    Part {
+        shelf: ShelfId,
+        library: Option<String>,
+        part: usize,
+        result: shelf::Result<Part>,
+    },
+    /// Nothing when no shelf answered.
+    Search(String, shelf::Result<Vec<Series>>),
+    Details(shelf::Key, shelf::Result<Details>),
+    Pages(shelf::Key, shelf::Result<(Pages, Habit)>),
+    Settled,
+    Found(server::Result<Found>),
+    SignedIn(server::Result<(ShelfId, Account)>),
+    /// The size of a page of the book that is read.
+    Size(shelf::Key, usize, Size),
+}
+
+/// What one shelf brings to the home screen.
+#[derive(Debug, Clone, Default)]
+pub struct HomeRows {
+    pub started: Vec<Book>,
+    pub latest: Vec<(Option<Library>, Part)>,
+}
+
+/// What the reader chose for all the books.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Preferences {
+    /// Whether two pages are side by side where there is room.
+    pub pairs: bool,
+    pub arrangement: Arrangement,
+}
+
+/// What does not answer a press by what it draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    /// There is nothing this way.
+    Nudge(Option<Direction>),
+    Place(usize),
+    Leap(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subject {
+    Library(ShelfId, Library),
+    Search(String),
+}
+
+#[derive(Debug)]
+pub struct Grid {
+    pub subject: Subject,
+    pub series: Vec<Series>,
+    pub waiting: bool,
+    pub trouble: Option<Notice>,
+    pub focus: usize,
+}
+
+#[derive(Debug)]
+pub struct SeriesPage {
+    /// What is known before the server answers.
+    pub series: Series,
+    pub details: Option<Details>,
+    pub trouble: Option<Notice>,
+    /// The book that has the focus, or else the button.
+    pub focus: Option<usize>,
+}
+
+/// A question that a dialog asks. Its first button changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialog {
+    Quit,
+    SignOut,
+    /// The book cannot be opened, which is all there is to say.
+    Unreadable(Unreadable),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    Damaged,
+    Unreachable,
+    Failed,
+}
+
+impl Dialog {
+    fn buttons(self) -> usize {
+        match self {
+            Self::Quit | Self::SignOut => 2,
+            Self::Unreadable(_) => 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Server,
+    Pairs,
+}
+
+impl Setting {
+    pub const ALL: [Self; 2] = [Self::Server, Self::Pairs];
+}
+
+#[derive(Debug)]
+pub struct State {
+    /// Those that are open, the one that is seen last. Never empty.
+    pages: Vec<Page>,
+    server: Option<(ShelfId, Account)>,
+    preferences: Preferences,
+    pub home: Home,
+    grid: Option<Grid>,
+    series: Option<SeriesPage>,
+    reading: Option<Reading>,
+    /// The book that is to be read once its pages are known.
+    opening: Option<Book>,
+    asking: Option<Asking>,
+    pub setting: usize,
+    dialog: Option<(Dialog, usize)>,
+    /// How many cards are side by side on the page that is seen.
+    columns: usize,
+    screen: (f64, f64),
+    has_left: bool,
+    orders: Vec<Order>,
+    signs: Vec<Sign>,
+    /// Changes with what the pages hold, and not with the focus.
+    edition: i32,
+}
+
+impl State {
+    pub fn new(server: Option<(ShelfId, Account)>, preferences: Preferences) -> Self {
+        let mut state = Self {
+            pages: vec![Page::Home],
+            server,
+            preferences,
+            home: Home::default(),
+            grid: None,
+            series: None,
+            reading: None,
+            opening: None,
+            asking: None,
+            setting: 0,
+            dialog: None,
+            columns: 1,
+            screen: (1920.0, 1080.0),
+            has_left: false,
+            orders: Vec::new(),
+            signs: Vec::new(),
+            edition: 0,
+        };
+        state.load_home();
+        state
+    }
+
+    pub fn page(&self) -> Page {
+        self.pages.last().copied().unwrap_or(Page::Home)
+    }
+
+    pub fn server(&self) -> Option<&Account> {
+        self.server.as_ref().map(|(_, account)| account)
+    }
+
+    pub fn preferences(&self) -> Preferences {
+        self.preferences
+    }
+
+    pub fn grid(&self) -> Option<&Grid> {
+        self.grid.as_ref()
+    }
+
+    pub fn series(&self) -> Option<&SeriesPage> {
+        self.series.as_ref()
+    }
+
+    pub fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
+    }
+
+    /// Whether there may be more on the home screen in a moment.
+    pub fn is_home_awaited(&self) -> bool {
+        !self.home.awaited.is_empty()
+    }
+
+    /// Whether a book is about to be read.
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    pub fn asking(&self) -> Option<&Asking> {
+        self.asking.as_ref()
+    }
+
+    /// The dialog over the page, and the button that has the focus.
+    pub fn dialog(&self) -> Option<(Dialog, usize)> {
+        self.dialog
+    }
+
+    pub fn is_typing(&self) -> bool {
+        self.page() == Page::Asking && self.dialog.is_none()
+    }
+
+    pub fn has_left(&self) -> bool {
+        self.has_left
+    }
+
+    pub fn edition(&self) -> i32 {
+        self.edition
+    }
+
+    pub fn take_orders(&mut self) -> Vec<Order> {
+        std::mem::take(&mut self.orders)
+    }
+
+    pub fn take_signs(&mut self) -> Vec<Sign> {
+        std::mem::take(&mut self.signs)
+    }
+
+    /// The next book of the series, or the one before.
+    pub fn beside(&self, beside: Beside) -> Option<&Book> {
+        let books = &self.series.as_ref()?.details.as_ref()?.books;
+        let key = &self.reading.as_ref()?.book.key;
+        let index = books.iter().position(|book| book.key == *key)?;
+        let index = match beside {
+            Beside::Previous => index.checked_sub(1),
+            Beside::Next => index.checked_add(1),
+        };
+        books.get(index?)
+    }
+
+    fn shelves(&self) -> Vec<ShelfId> {
+        let server = self.server.iter().map(|(shelf, _)| *shelf);
+        server.chain([DRIVES]).collect()
+    }
+
+    // What arrives.
+
+    fn load_home(&mut self) {
+        self.home.awaited = self.shelves();
+        for shelf in self.shelves() {
+            self.orders.push(Order::Home(shelf));
+        }
+    }
+
+    pub fn learn(&mut self, news: News) {
+        self.edition = self.edition.wrapping_add(1);
+        match news {
+            News::Drives => self.orders.push(Order::Home(DRIVES)),
+            News::Home(shelf, brought) => self.learn_home(shelf, brought),
+            News::Part {
+                shelf,
+                library,
+                part,
+                result,
+            } => self.learn_part(shelf, library, part, result),
+            News::Search(words, found) => {
+                if let Some(grid) = &mut self.grid
+                    && grid.subject == Subject::Search(words)
+                {
+                    grid.waiting = false;
+                    match found {
+                        Ok(found) => grid.series = found,
+                        Err(error) => grid.trouble = Some(notice(&error)),
+                    }
+                }
+            }
+            News::Details(key, details) => self.learn_details(&key, details),
+            News::Pages(key, pages) => self.learn_pages(&key, pages),
+            News::Settled => {
+                if self.page() != Page::Reading {
+                    self.load_home();
+                    if let Some(page) = &self.series {
+                        self.orders.push(Order::Details(page.series.key.clone()));
+                    }
+                }
+            }
+            News::Found(found) => self.learn_found(found),
+            News::SignedIn(account) => self.learn_account(account),
+            News::Size(book, page, size) => {
+                if let Some(reading) = &mut self.reading
+                    && reading.book.key == book
+                {
+                    reading.learn(page, size);
+                }
+            }
+        }
+        self.obey_reading();
+    }
+
+    fn learn_home(&mut self, shelf: ShelfId, brought: shelf::Result<HomeRows>) {
+        if !self.shelves().contains(&shelf) {
+            return;
+        }
+        self.home.awaited.retain(|awaited| *awaited != shelf);
+        let trouble = match brought {
+            Ok(rows) => {
+                self.home.brought.insert(shelf, rows);
+                None
+            }
+            // What it brought before is still there to see.
+            Err(error) => Some(notice(&error)),
+        };
+        if shelf != DRIVES {
+            self.home.trouble = trouble;
+        }
+        self.home.arrange(&self.shelves());
+    }
+
+    fn learn_part(
+        &mut self,
+        shelf: ShelfId,
+        library: Option<String>,
+        part: usize,
+        result: shelf::Result<Part>,
+    ) {
+        let Some(grid) = &mut self.grid else {
+            return;
+        };
+        let is_same = matches!(&grid.subject, Subject::Library(of, Library { id, .. })
+            if *of == shelf && Some(id) == library.as_ref());
+        if !is_same || !grid.waiting {
+            return;
+        }
+        match result {
+            Ok(listed) => {
+                grid.series.extend(listed.series);
+                grid.waiting = listed.more;
+                if listed.more {
+                    self.orders.push(Order::Part {
+                        shelf,
+                        library,
+                        part: part + 1,
+                    });
+                }
+            }
+            Err(error) => {
+                grid.waiting = false;
+                grid.trouble = Some(notice(&error));
+            }
+        }
+    }
+
+    fn learn_details(&mut self, key: &shelf::Key, details: shelf::Result<Details>) {
+        let Some(page) = &mut self.series else {
+            return;
+        };
+        if page.series.key != *key {
+            return;
+        }
+        match details {
+            Ok(details) => {
+                let last = details.books.len().checked_sub(1);
+                page.focus = page.focus.and_then(|focus| Some(focus.min(last?)));
+                page.series = details.series.clone();
+                page.trouble = None;
+                page.details = Some(details);
+                self.link_books();
+            }
+            // What is there already stays to be seen.
+            Err(error) if page.details.is_none() => page.trouble = Some(notice(&error)),
+            Err(_) => {}
+        }
+    }
+
+    /// Tells the book that is read which are beside it.
+    fn link_books(&mut self) {
+        let has_previous = self.beside(Beside::Previous).is_some();
+        let has_next = self.beside(Beside::Next).is_some();
+        if let Some(reading) = &mut self.reading {
+            (reading.has_previous, reading.has_next) = (has_previous, has_next);
+        }
+    }
+
+    fn learn_pages(&mut self, key: &shelf::Key, pages: shelf::Result<(Pages, Habit)>) {
+        let Some(book) = self.opening.take_if(|book| book.key == *key) else {
+            return;
+        };
+        let (pages, habit) = match pages {
+            Ok((pages, habit)) if !pages.sizes.is_empty() => (pages, habit),
+            Ok(_) => return self.ask(Dialog::Unreadable(Unreadable::Damaged)),
+            Err(error) => {
+                return self.ask(Dialog::Unreadable(match error {
+                    shelf::Error::Damaged(_) => Unreadable::Damaged,
+                    shelf::Error::Server(server::Error::Unreachable(_)) => Unreadable::Unreachable,
+                    _ => Unreadable::Failed,
+                }));
+            }
+        };
+        let details = self.series.as_ref().and_then(|page| page.details.as_ref());
+        let flow = details.and_then(|details| details.flow);
+        self.reading = Some(Reading::new(
+            book,
+            pages,
+            flow,
+            habit,
+            self.preferences.pairs,
+            self.screen,
+        ));
+        self.link_books();
+        if self.page() != Page::Reading {
+            self.pages.push(Page::Reading);
+        }
+    }
+
+    fn forget_server(&mut self) {
+        if let Some((shelf, _)) = self.server.take() {
+            self.home.brought.remove(&shelf);
+            self.home.awaited.retain(|awaited| *awaited != shelf);
+        }
+        self.home.trouble = None;
+    }
+
+    // What the reader does.
+
+    pub fn press(&mut self, button: Button) {
+        if let Some((dialog, focus)) = self.dialog {
+            return self.press_dialog(dialog, focus, button);
+        }
+        if self.opening.is_some() {
+            // Only the last choice is taken back.
+            if button == Button::Back {
+                self.opening = None;
+            }
+            return;
+        }
+        match self.page() {
+            Page::Home => self.press_home(button),
+            Page::Grid => self.press_grid(button),
+            Page::Series => self.press_series(button),
+            Page::Reading => {
+                if let Some(reading) = &mut self.reading {
+                    reading.press(button);
+                }
+                self.obey_reading();
+            }
+            Page::Settings => self.press_settings(button),
+            Page::Asking => {}
+        }
+    }
+
+    /// A press that a button held down repeats.
+    pub fn repeat(&mut self, repeat: Repeat) {
+        match &mut self.reading {
+            Some(reading) if self.dialog.is_none() && self.opening.is_none() => {
+                reading.repeat(repeat);
+                self.obey_reading();
+            }
+            _ => self.press(repeat.button),
+        }
+    }
+
+    /// The button is up.
+    pub fn release(&mut self, button: Button) {
+        if let Some(reading) = &mut self.reading {
+            reading.release(button);
+        }
+    }
+
+    pub fn resize(&mut self, screen: (f64, f64)) {
+        self.screen = screen;
+        self.with_reading(|reading| reading.resize(screen));
+    }
+
+    pub fn set_columns(&mut self, columns: usize) {
+        self.columns = columns.max(1);
+    }
+
+    /// Does something with the pages, if a book is read and nothing is over it.
+    pub fn with_reading(&mut self, act: impl FnOnce(&mut Reading)) {
+        if self.dialog.is_none()
+            && self.opening.is_none()
+            && let Some(reading) = &mut self.reading
+        {
+            act(reading);
+            self.obey_reading();
+        }
+    }
+
+    /// A finger touched an element: the cards by their row and column, and the
+    /// buttons of what is over the page by their column.
+    pub fn choose(&mut self, row: usize, column: usize) {
+        if let Some((dialog, _)) = &mut self.dialog {
+            if column < dialog.buttons() {
+                self.dialog = Some((*dialog, column));
+                self.press(Button::Confirm);
+            }
+            return;
+        }
+        if self.opening.is_some() {
+            return;
+        }
+        match self.page() {
+            Page::Home => {
+                let home = &mut self.home;
+                match row.checked_sub(1) {
+                    None if column < Top::ALL.len() => (home.row, home.top) = (None, column),
+                    Some(row) if home.rows.get(row).is_some_and(|it| column < it.len()) => {
+                        home.row = Some(row);
+                        home.columns[row] = column;
+                    }
+                    _ => return,
+                }
+                self.press(Button::Confirm);
+            }
+            Page::Grid => {
+                if let Some(grid) = &mut self.grid
+                    && column < grid.series.len()
+                {
+                    grid.focus = column;
+                    self.press(Button::Confirm);
+                }
+            }
+            Page::Series => {
+                if let Some(page) = &mut self.series {
+                    let books = page.details.as_ref().map_or(0, |it| it.books.len());
+                    if row > 0 && column >= books {
+                        return;
+                    }
+                    page.focus = (row > 0).then_some(column);
+                    self.press(Button::Confirm);
+                }
+            }
+            Page::Settings => {
+                if row < Setting::ALL.len() {
+                    self.setting = row;
+                    self.press(Button::Confirm);
+                }
+            }
+            Page::Reading => self.with_reading(|reading| {
+                if reading.has_ended() && column == 0 {
+                    reading.go_on();
+                } else if reading.has_ended() {
+                    reading.leave();
+                } else if let Some(control) = reading.buttons().get(column) {
+                    reading.act(*control);
+                }
+            }),
+            Page::Asking => {}
+        }
+    }
+
+    /// A finger touched the button that goes back, which is only there when
+    /// the reader can see it.
+    pub fn choose_back(&mut self) {
+        match self.page() {
+            _ if self.opening.is_some() => self.opening = None,
+            Page::Reading => self.with_reading(Reading::leave),
+            Page::Home | Page::Asking => {}
+            _ => self.press(Button::Back),
+        }
+    }
+
+    /// A finger was left on a book: it is read, or not any more.
+    pub fn choose_long(&mut self, column: usize) {
+        if self.page() == Page::Series && self.dialog.is_none() && self.opening.is_none() {
+            if let Some(page) = &mut self.series {
+                page.focus = Some(column);
+            }
+            self.press(Button::Action);
+        }
+    }
+
+    fn obey_reading(&mut self) {
+        let Some(reading) = &mut self.reading else {
+            return;
+        };
+        let book = reading.book.key.clone();
+        let series = reading.book.series.clone();
+        for wish in reading.take_wishes() {
+            match wish {
+                Wish::Mark(progress) => {
+                    self.note(&book, progress);
+                    self.orders.push(Order::Mark(book.clone(), progress));
+                }
+                Wish::Keep(habit) => self.orders.push(Order::Habit(series.clone(), habit)),
+                Wish::Open(beside) => {
+                    if let Some(book) = self.beside(beside).cloned() {
+                        self.open(book);
+                    }
+                }
+                Wish::Leave => return self.close_book(),
+                Wish::Nudge(direction) => self.signs.push(Sign::Nudge(Some(direction))),
+                Wish::Place(page) => self.signs.push(Sign::Place(page)),
+                Wish::Leap(down) => self.signs.push(Sign::Leap(down)),
+            }
+        }
+    }
+
+    /// Remembers it on the page of the series, before the server does.
+    fn note(&mut self, key: &shelf::Key, progress: Progress) {
+        let details = self.series.as_mut().and_then(|page| page.details.as_mut());
+        let books = details.map(|details| &mut details.books);
+        if let Some(book) = books.and_then(|books| books.iter_mut().find(|it| it.key == *key)) {
+            book.progress = progress;
+            self.edition = self.edition.wrapping_add(1);
+        }
+    }
+
+    fn close_book(&mut self) {
+        let Some(reading) = self.reading.take() else {
+            return;
+        };
+        self.pages.retain(|page| *page != Page::Reading);
+        // On what comes next, whatever was opened.
+        if let Some(page) = &mut self.series {
+            page.focus = None;
+        }
+        if self.page() == Page::Home {
+            self.home.row = self.home.rows.first().map(|_| 0);
+            if let Some(column) = self.home.columns.first_mut() {
+                *column = 0;
+            }
+        }
+        drop(reading);
+        self.edition = self.edition.wrapping_add(1);
+        self.orders.push(Order::Settle);
+    }
+
+    fn open(&mut self, book: Book) {
+        self.orders.push(Order::Pages {
+            book: book.key.clone(),
+            series: book.series.clone(),
+        });
+        self.opening = Some(book);
+    }
+
+    fn open_series(&mut self, series: Series) {
+        self.orders.push(Order::Details(series.key.clone()));
+        self.series = Some(SeriesPage {
+            series,
+            details: None,
+            trouble: None,
+            focus: None,
+        });
+        self.edition = self.edition.wrapping_add(1);
+        self.pages.push(Page::Series);
+    }
+
+    fn nudge(&mut self, button: Button) {
+        let direction = match button {
+            Button::Up => Direction::Up,
+            Button::Down => Direction::Down,
+            Button::Left => Direction::Left,
+            Button::Right => Direction::Right,
+            _ => return,
+        };
+        self.signs.push(Sign::Nudge(Some(direction)));
+    }
+
+    fn go_back(&mut self) {
+        match self.pages.pop() {
+            Some(Page::Grid) => self.grid = None,
+            Some(Page::Series) => self.series = None,
+            Some(Page::Asking) => self.asking = None,
+            _ => {}
+        }
+        if self.pages.is_empty() {
+            self.pages.push(Page::Home);
+        }
+        self.edition = self.edition.wrapping_add(1);
+    }
+
+    fn press_home(&mut self, button: Button) {
+        let home = &mut self.home;
+        let Some(row) = home.row else {
+            match button {
+                Button::Left if home.top > 0 => home.top -= 1,
+                Button::Right if home.top + 1 < Top::ALL.len() => home.top += 1,
+                Button::Down if !home.rows.is_empty() => home.row = Some(0),
+                Button::Confirm => self.press_top(),
+                Button::Back => self.ask(Dialog::Quit),
+                _ => self.nudge(button),
+            }
+            return;
+        };
+        let column = home.columns[row];
+        match button {
+            Button::Up => home.row = row.checked_sub(1),
+            Button::Down if row + 1 < home.rows.len() => home.row = Some(row + 1),
+            Button::Left if column > 0 => home.columns[row] -= 1,
+            Button::Right if column + 1 < home.rows[row].len() => home.columns[row] += 1,
+            Button::Confirm => self.open_card(row, column),
+            Button::Back => self.ask(Dialog::Quit),
+            _ => self.nudge(button),
+        }
+    }
+
+    fn press_top(&mut self) {
+        match Top::ALL[self.home.top] {
+            Top::Search => self.ask_text(Question::Search),
+            Top::Settings => {
+                self.setting = 0;
+                self.pages.push(Page::Settings);
+            }
+            Top::Quit => self.ask(Dialog::Quit),
+        }
+    }
+
+    fn open_card(&mut self, row: usize, column: usize) {
+        match &self.home.rows[row] {
+            Row::Started(books) => {
+                let book = books[column].clone();
+                // The books beside it, and which way it is read.
+                self.series = Some(SeriesPage {
+                    series: Series {
+                        key: book.series.clone(),
+                        title: book.series_title.clone(),
+                        unread: None,
+                    },
+                    details: None,
+                    trouble: None,
+                    focus: None,
+                });
+                self.orders.push(Order::Details(book.series.clone()));
+                self.pages.push(Page::Series);
+                self.open(book);
+            }
+            Row::Latest(library, part) => match (part.series.get(column), library) {
+                (Some(series), _) => {
+                    let series = series.clone();
+                    self.open_series(series);
+                }
+                (None, Some(library)) => {
+                    let library = library.clone();
+                    self.open_library(library);
+                }
+                (None, None) => {}
+            },
+            Row::Notice(Notice::Link | Notice::SignInAgain) => self.ask_text(Question::Address),
+            Row::Notice(Notice::Unreachable | Notice::Failed) => {
+                self.home.trouble = None;
+                self.load_home();
+                self.home.arrange(&self.shelves());
+                self.edition = self.edition.wrapping_add(1);
+            }
+        }
+    }
+
+    fn open_library(&mut self, library: Library) {
+        let Some((shelf, _)) = self.server else {
+            return;
+        };
+        self.orders.push(Order::Part {
+            shelf,
+            library: Some(library.id.clone()),
+            part: 0,
+        });
+        self.open_grid(Subject::Library(shelf, library));
+    }
+
+    fn open_grid(&mut self, subject: Subject) {
+        self.grid = Some(Grid {
+            subject,
+            series: Vec::new(),
+            waiting: true,
+            trouble: None,
+            focus: 0,
+        });
+        self.edition = self.edition.wrapping_add(1);
+        self.pages.push(Page::Grid);
+    }
+
+    fn press_grid(&mut self, button: Button) {
+        let columns = self.columns;
+        let Some(grid) = &mut self.grid else {
+            return;
+        };
+        if button == Button::Back {
+            return self.go_back();
+        }
+        if button == Button::Confirm {
+            if let Some(series) = grid.series.get(grid.focus).cloned() {
+                self.open_series(series);
+            }
+            return;
+        }
+        match walk(grid.focus, grid.series.len(), columns, button) {
+            Some(focus) => grid.focus = focus,
+            None => self.nudge(button),
+        }
+    }
+
+    fn press_series(&mut self, button: Button) {
+        let columns = self.columns;
+        let Some(page) = &mut self.series else {
+            return;
+        };
+        if button == Button::Back {
+            return self.go_back();
+        }
+        let Some(details) = &page.details else {
+            return;
+        };
+        let count = details.books.len();
+        match (button, page.focus) {
+            (Button::Confirm, focus) => {
+                let index = focus.or_else(|| details.next());
+                if let Some(book) = index.and_then(|index| details.books.get(index)) {
+                    let book = book.clone();
+                    self.open(book);
+                }
+            }
+            (Button::Action, Some(focus)) => self.toggle_read(focus),
+            (Button::Down, None) if count > 0 => page.focus = Some(0),
+            (Button::Up, Some(focus)) if focus < columns => page.focus = None,
+            (_, Some(focus)) => match walk(focus, count, columns, button) {
+                Some(focus) => page.focus = Some(focus),
+                None => self.nudge(button),
+            },
+            _ => self.nudge(button),
+        }
+    }
+
+    /// Marks a book as read, or takes the mark off.
+    fn toggle_read(&mut self, index: usize) {
+        let details = self.series.as_ref().and_then(|page| page.details.as_ref());
+        let Some(book) = details.and_then(|details| details.books.get(index)) else {
+            return;
+        };
+        let key = book.key.clone();
+        let progress = if book.progress.finished {
+            Progress::default()
+        } else {
+            Progress {
+                page: book.pages.saturating_sub(1),
+                finished: true,
+                at: Some(jiff::Timestamp::now()),
+            }
+        };
+        self.note(&key, progress);
+        self.orders.push(Order::Mark(key, progress));
+        self.orders.push(Order::Settle);
+    }
+
+    fn press_settings(&mut self, button: Button) {
+        match button {
+            Button::Up if self.setting > 0 => self.setting -= 1,
+            Button::Down if self.setting + 1 < Setting::ALL.len() => self.setting += 1,
+            Button::Back => self.go_back(),
+            Button::Confirm => match Setting::ALL[self.setting] {
+                Setting::Server if self.server.is_some() => self.ask(Dialog::SignOut),
+                Setting::Server => self.ask_text(Question::Address),
+                Setting::Pairs => {
+                    self.preferences.pairs = !self.preferences.pairs;
+                    self.orders.push(Order::Keep(self.preferences));
+                }
+            },
+            _ => self.nudge(button),
+        }
+    }
+
+    // What stands over the page.
+
+    fn ask(&mut self, dialog: Dialog) {
+        self.dialog = Some((dialog, 0));
+    }
+
+    fn press_dialog(&mut self, dialog: Dialog, focus: usize, button: Button) {
+        match button {
+            Button::Left if focus > 0 => self.dialog = Some((dialog, focus - 1)),
+            Button::Right if focus + 1 < dialog.buttons() => {
+                self.dialog = Some((dialog, focus + 1));
+            }
+            Button::Back => self.dialog = None,
+            Button::Confirm => {
+                self.dialog = None;
+                match dialog {
+                    Dialog::Quit if focus == 1 => self.has_left = true,
+                    Dialog::SignOut if focus == 1 => {
+                        self.forget_server();
+                        self.home.arrange(&self.shelves());
+                        self.edition = self.edition.wrapping_add(1);
+                        self.orders.push(Order::SignOut);
+                    }
+                    _ => {}
+                }
+            }
+            _ => self.nudge(button),
+        }
+    }
+
+    /// What has the focus among the controls of the pages, by its column.
+    pub fn control_column(&self) -> Option<usize> {
+        let reading = self.reading.as_ref()?;
+        let control = reading.control()?;
+        if control == Control::Position {
+            return None;
+        }
+        reading.buttons().iter().position(|it| *it == control)
+    }
+}
+
+/// Where a direction leads in a grid of `count` cards.
+fn walk(focus: usize, count: usize, columns: usize, button: Button) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let next = match button {
+        Button::Left if !focus.is_multiple_of(columns) => focus - 1,
+        Button::Right if focus % columns + 1 < columns => focus + 1,
+        Button::Up | Button::Previous => {
+            let rows = if button == Button::Up { 1 } else { 3 };
+            focus.checked_sub(rows * columns).or_else(|| {
+                (button == Button::Previous && focus >= columns).then_some(focus % columns)
+            })?
+        }
+        // From above the last row, which may be shorter.
+        Button::Down if focus / columns < last / columns => (focus + columns).min(last),
+        Button::Next if focus / columns < last / columns => (focus + 3 * columns).min(last),
+        _ => return None,
+    };
+    (next <= last).then_some(next)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,13 @@
+name: Install the Rust toolchain
+description: Installs the toolchain pinned in rust-toolchain.toml on a hosted runner.
+
+runs:
+  using: composite
+  steps:
+    # In a directory of the job's own: some runners hold an incomplete
+    # installation of the same toolchain, which rustup refuses to complete.
+    - shell: bash
+      run: |
+        export RUSTUP_HOME="$RUNNER_TEMP/rustup"
+        echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+        rustup toolchain install

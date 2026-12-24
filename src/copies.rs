@@ -52,6 +52,10 @@ pub struct Copies {
     kept: Mutex<Kept>,
 }
 
+/// What is free where the copies are, and in the cache, which the files that hold
+/// a whole book come through: it may be on another device.
+type Rooms = [Option<u64>; 2];
+
 struct Kept {
     /// By the ids of the series.
     series: Notes<KeptSeries>,
@@ -60,7 +64,7 @@ struct Kept {
     /// Those that come after the others: the server did not give them.
     later: HashSet<String>,
     /// How much was free on the device when there was no room for the rest.
-    room_left: Option<u64>,
+    room_left: Option<Rooms>,
     is_closed: bool,
 }
 
@@ -68,6 +72,7 @@ struct Kept {
 struct KeptSeries {
     title: String,
     authors: Vec<String>,
+    #[serde(default)]
     genres: Vec<String>,
     summary: String,
     flow: Option<Flow>,
@@ -293,18 +298,15 @@ impl Copies {
         }
     }
 
-    /// Files that hold a whole book come through the cache, which may be on
-    /// another device.
-    fn room(&self) -> io::Result<u64> {
-        let here = files::room(&self.directory)?;
+    fn rooms(&self) -> Rooms {
         let cache = files::cache().and_then(|cache| files::room(&cache).ok());
-        Ok(cache.map_or(here, |cache| cache.min(here)))
+        [files::room(&self.directory).ok(), cache]
     }
 
     pub fn stop_for_room(&self) {
         let mut kept = self.kept();
         kept.under_way = None;
-        kept.room_left = Some(self.room().unwrap_or_default());
+        kept.room_left = Some(self.rooms());
     }
 
     pub fn lacks_room(&self) -> bool {
@@ -313,7 +315,10 @@ impl Copies {
 
     /// Whether the device has as little room as when the copies stopped for it.
     pub fn is_full(&self) -> bool {
-        let is_gained = |before| self.room().is_ok_and(|it| it >= before + GAIN);
+        let is_gained = |before: Rooms| {
+            let mut rooms = before.into_iter().zip(self.rooms());
+            rooms.any(|(before, now)| now > before.map(|before| before + GAIN))
+        };
         self.kept()
             .room_left
             .is_some_and(|before| !is_gained(before))

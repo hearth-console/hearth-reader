@@ -59,6 +59,26 @@ impl Row {
     }
 }
 
+/// Where the reader led the focus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Led {
+    /// It is still on the first row.
+    #[default]
+    Nowhere,
+    Rows,
+    Top,
+}
+
+/// What a shelf told of a series.
+#[derive(Debug, Default)]
+pub struct Told {
+    /// `None` while nothing is known.
+    pub(super) about: Option<About>,
+    /// It was asked since the home screen was loaded: it is not asked again until
+    /// the next time.
+    pub(super) is_asked: bool,
+}
+
 /// What the home screen tells of a series, once the focus rests on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct About {
@@ -96,20 +116,21 @@ pub enum Notice {
 pub struct Home {
     /// What each shelf brought.
     pub(super) brought: HashMap<ShelfId, HomeRows>,
-    /// The series of some genres of the server, once it told.
-    pub(super) genres: Option<Vec<(Category, Part)>>,
+    /// The series of some genres of the server.
+    pub(super) genres: Vec<(Category, Part)>,
+    /// What the genres were asked last.
+    pub(super) genres_asked: Request,
     pub(super) trouble: Option<Notice>,
     /// What is on this device of the books of the server.
     pub(super) copied: Copied,
     /// The shelves that have not answered yet, and what they were asked last.
     pub(super) awaited: HashMap<ShelfId, Request>,
-    pub(super) known: HashMap<Key, About>,
+    /// By series.
+    pub(super) told: HashMap<Key, Told>,
     pub rows: Vec<Row>,
     /// `None` while the top has the focus.
     pub row: Option<usize>,
-    /// Whether the reader has moved the focus, which stays on the first row until
-    /// then.
-    pub(super) is_moved: bool,
+    pub(super) led: Led,
     pub tops: Vec<Top>,
     pub top: usize,
     /// Where the focus is in each row, or comes back to.
@@ -141,7 +162,7 @@ impl Home {
             let latest = of(shelf).into_iter().flat_map(|rows| rows.latest.clone());
             rows.extend(latest.map(|(category, part)| Row::Latest(*shelf, category, part)));
             if *shelf != DRIVES {
-                let genres = self.genres.iter().flatten().cloned();
+                let genres = self.genres.iter().cloned();
                 rows.extend(genres.map(|(genre, part)| Row::Latest(*shelf, Some(genre), part)));
             }
         }
@@ -162,8 +183,11 @@ impl Home {
                 let index = find(row);
                 let column = index.and_then(|index| columns.get(index).copied());
                 let column = column.unwrap_or_default();
-                // The focus stays on its series, whatever comes around it.
-                let held = index.and_then(|index| before[index].series().get(column));
+                // The focus stays on its series, whatever comes around it. A row
+                // where the reader never went starts with what is new.
+                let is_reached = |index: &usize| column > 0 || self.row == Some(*index);
+                let held = index.filter(is_reached);
+                let held = held.and_then(|index| before[index].series().get(column));
                 let same = held.and_then(|held| {
                     let mut series = row.series().iter();
                     series.position(|series| series.key == held.key)
@@ -173,12 +197,14 @@ impl Home {
             .collect();
         let last = self.rows.len().checked_sub(1);
         self.row = match self.row.and_then(|row| before.get(row)) {
-            _ if !self.is_moved => last.map(|_| 0),
+            _ if self.led == Led::Nowhere => last.map(|_| 0),
             Some(row) => {
                 let same = self.rows.iter().position(|it| it.is_like(row));
                 same.or(last.map(|last| last.min(self.row.unwrap_or_default())))
             }
-            None => None,
+            None if self.led == Led::Top => None,
+            // They were all gone for a while.
+            None => last.map(|_| 0),
         };
     }
 
@@ -190,7 +216,7 @@ impl Home {
                 .get(shelf)
                 .into_iter()
                 .flat_map(|it| &it.latest);
-            let filled = latest.filter(|(_, part)| !part.series.is_empty());
+            let filled = latest.filter(|(_, part)| part.more || !part.series.is_empty());
             tops.extend(filled.map(|(category, _)| Top::Category(*shelf, category.clone())));
         }
         tops.extend([Top::Settings, Top::Quit]);
@@ -214,7 +240,7 @@ impl Home {
     }
 
     pub fn about(&self, series: &Key) -> Option<&About> {
-        self.known.get(series)
+        self.told.get(series)?.about.as_ref()
     }
 }
 

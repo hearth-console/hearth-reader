@@ -132,6 +132,11 @@ impl Kind {
         self != Self::Opds
     }
 
+    /// Whether it tells the last series that changed, or only lists them.
+    pub fn tells_what_is_new(self) -> bool {
+        self != Self::Opds
+    }
+
     /// The port that it listens to unless its owner changed it, if it has one.
     fn port(self) -> Option<u16> {
         match self {

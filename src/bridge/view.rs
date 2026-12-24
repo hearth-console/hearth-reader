@@ -40,7 +40,7 @@ pub fn home_top(state: &State, top: usize) -> Described {
 }
 
 /// What the home screen tells about, a book or a series as [`home_card`] has it:
-/// its `authors`, its `genres`, its `summary` and how many `books` there are, once
+/// the `key` of the series, its `authors`, its `genres`, its `summary` and how many `books` there are, once
 /// they are known.
 pub fn featured(state: &State) -> Described {
     let Some(featured) = state.home.featured() else {
@@ -50,7 +50,9 @@ pub fn featured(state: &State) -> Described {
         Featured::Book(it) => book(it),
         Featured::Series(it) => series(it),
     };
-    match state.home.about(featured.series()) {
+    let key = featured.series();
+    let described = described.text("key", &format!("{} {}", key.shelf, key.id));
+    match state.home.about(key) {
         Some(about) => described
             .texts("authors", &about.authors)
             .texts("genres", &about.genres)
@@ -70,15 +72,16 @@ pub fn home_row(state: &State, row: usize) -> Described {
         Row::Started(_) => Described::default().text("about", "started"),
         Row::Copies(_) => Described::default().text("about", "copies"),
         Row::Latest(_, None, _) => Described::default().text("about", "drives"),
-        Row::Latest(_, Some(category), _) => Described::default()
-            .text(
-                "about",
-                match category.kind {
-                    CategoryKind::Library => "library",
-                    CategoryKind::Genre => "genre",
-                },
-            )
-            .text("name", &category.name),
+        Row::Latest(_, Some(category), _) => {
+            let is_new = state.server().is_some_and(|it| it.kind.tells_what_is_new());
+            let about = match category.kind {
+                CategoryKind::Library if is_new => "new",
+                CategoryKind::Library | CategoryKind::Genre => "category",
+            };
+            Described::default()
+                .text("about", about)
+                .text("name", &category.name)
+        }
         Row::Notice(it) => Described::default()
             .text("about", "notice")
             .text("notice", notice(*it)),

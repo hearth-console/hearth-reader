@@ -28,30 +28,42 @@ Item {
         case "copies":
             //: Comics of a server that can be read without it.
             return qsTr("On this device");
-        case "library":
+        case "new":
             //: The last comics of a library of the server. %1 is its name.
             return qsTr("New in %1").arg(row.name);
-        case "genre":
+        case "category":
             return row.name;
         default:
             return "";
         }
     }
 
-    onFeaturedChanged: resting.restart()
+    // What it tells about changes with the focus, but not each time that the view
+    // is described again.
+    readonly property string featuredKey: featured.key ?? ""
+    readonly property string featuredCover: featured.cover ?? ""
+    readonly property string rested: `${view.waiting} ${featuredKey} ${featuredCover}`
+
+    onRestedChanged: resting.restart()
 
     Timer {
         id: resting
 
         interval: Tokens.durationSlow
-        onTriggered: root.reader.rest()
+        running: true
+        onTriggered: {
+            backdrop.address = root.featuredCover;
+            root.reader.rest();
+        }
     }
 
     Backdrop {
+        id: backdrop
+
         anchors.fill: parent
         metrics: root.metrics
-        address: root.featured.cover ?? ""
         darkFrom: root.rowsTop + root.metrics.space7
+        textWidth: told.x + told.width
     }
 
     HomeTop {
@@ -65,6 +77,8 @@ Item {
     }
 
     FeaturedInfo {
+        id: told
+
         x: root.metrics.marginX
         anchors.top: top.bottom
         anchors.topMargin: root.metrics.space4

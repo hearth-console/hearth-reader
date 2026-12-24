@@ -79,24 +79,18 @@ impl Copier {
 }
 
 impl Work {
-    /// The reader may have removed the book that was begun, or signed out.
-    fn give_up_unwanted(&mut self) {
-        if let Some((server, copies)) = self.shelves.copied()
-            && let Some(book) = self.begun.take_if(|book| !copies.wants(book))
-        {
-            server.close(&book);
-        }
-    }
-
     /// False when something is left for later.
     fn copy_all(&mut self) -> bool {
-        self.give_up_unwanted();
         // The server that does not give two books in a row gives none.
         let mut has_failed = false;
         let mut put_off = None;
-        while let Some((server, copies)) = self.shelves.copied()
-            && let Some((series, book)) = copies.next()
-        {
+        while let Some((server, copies)) = self.shelves.copied() {
+            if let Some(book) = self.begun.take_if(|book| !copies.wants(book)) {
+                server.close(&book);
+            }
+            let Some((series, book)) = copies.next() else {
+                break;
+            };
             if copies.is_full() || put_off.as_ref() == Some(&book) {
                 return false;
             }
@@ -116,6 +110,9 @@ impl Work {
                 Ok(()) | Err(Stop::Unwanted) => {}
                 Err(Stop::Closed) => return true,
                 Err(Stop::Full) => {
+                    if let Some(book) = self.begun.take() {
+                        server.close(&book);
+                    }
                     copies.stop_for_room();
                     (self.tell)(&copies, Step::Book);
                     return false;

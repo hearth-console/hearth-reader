@@ -579,6 +579,61 @@ fn a_server_that_does_not_answer_leaves_what_it_brought() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn the_focus_comes_back_to_the_rows_that_were_gone() -> TestResult {
+    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
+    bring(&mut state, DRIVES, Ok(HomeRows::default()));
+    let gone = || server::Error::Failed(ureq::Error::BadUri("cut".to_owned()));
+    bring(&mut state, SERVER, Err(shelf::Error::Server(gone())));
+    assert_eq!(state.home.rows, [Row::Notice(Notice::Failed)]);
+
+    // The notice goes when it is chosen, until the answer.
+    press(&mut state, &[Button::Up, Button::Down, Button::Confirm]);
+    let comics = || HomeRows {
+        started: Vec::new(),
+        latest: vec![row(
+            Some(library("Comics")),
+            vec![series(SERVER, "Asterix")],
+            false,
+        )],
+    };
+    bring(&mut state, SERVER, Ok(comics()));
+    assert_eq!(state.home.row, Some(0));
+
+    // A reader who went to the top stays there.
+    press(&mut state, &[Button::Up]);
+    bring(&mut state, SERVER, Ok(comics()));
+    assert_eq!(state.home.row, None);
+    Ok(())
+}
+
+#[test]
+fn a_series_that_is_not_told_about_is_asked_once() -> TestResult {
+    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
+    let comics = || HomeRows {
+        started: Vec::new(),
+        latest: vec![row(
+            Some(library("Comics")),
+            vec![series(SERVER, "Asterix")],
+            false,
+        )],
+    };
+    bring(&mut state, SERVER, Ok(comics()));
+    state.take_orders();
+    let about = [Order::About(series(SERVER, "Asterix").key)];
+    state.rest();
+    assert_eq!(state.take_orders(), about);
+    state.rest();
+    assert!(state.take_orders().is_empty());
+
+    // The server may tell the next time.
+    bring(&mut state, SERVER, Ok(comics()));
+    state.take_orders();
+    state.rest();
+    assert_eq!(state.take_orders(), about);
+    Ok(())
+}
+
 fn find(request: Request, address: &str) -> Order {
     Order::Find {
         request,

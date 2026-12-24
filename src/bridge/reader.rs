@@ -590,8 +590,9 @@ impl Reader {
         reader.table.state.set_columns(index(columns));
     }
 
-    pub fn rest(self: Pin<&mut Self>) {
-        self.adapt(State::rest);
+    /// Nothing that is seen changes until the answer.
+    pub fn rest(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().table.adapt(State::rest);
     }
 
     fn touch_pages(self: Pin<&mut Self>, act: impl FnOnce(&mut Reading)) {

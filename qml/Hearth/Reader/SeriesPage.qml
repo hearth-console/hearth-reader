@@ -94,7 +94,7 @@ Item {
                     metrics: root.metrics
                     textStyle: UiText.Label
                     color: Tokens.textSecondary
-                    text: (root.view.authors ?? []).join(", ")
+                    text: [root.view.authors, root.view.genres].map(names => (names ?? []).join(", ")).filter(Boolean).join(" · ")
                     elide: Text.ElideRight
                 }
 

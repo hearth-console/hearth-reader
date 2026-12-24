@@ -18,8 +18,8 @@ use crate::shelf::{
     Size,
 };
 
-use home::notice;
 pub use home::{About, Featured, Home, Notice, Row, Top};
+use home::{Led, notice};
 pub use typing::{Asking, Question, Trouble};
 
 /// The shelf of the drives, which is always there.
@@ -46,7 +46,7 @@ pub enum Order {
     /// The rows of the home screen that come from this shelf.
     Home(Request, ShelfId),
     /// The rows of the genres of a server, which come after the others.
-    Genres(ShelfId),
+    Genres(Request, ShelfId),
     /// What the home screen tells of a series.
     About(shelf::Key),
     Part {
@@ -97,7 +97,7 @@ pub enum News {
     /// A drive came or went.
     Drives,
     Home(Request, ShelfId, shelf::Result<HomeRows>),
-    Genres(ShelfId, Vec<(Category, Part)>),
+    Genres(Request, Vec<(Category, Part)>),
     About(shelf::Key, About),
     Part {
         shelf: ShelfId,
@@ -397,7 +397,10 @@ impl State {
     pub fn learn(&mut self, news: News) {
         self.edition = self.edition.wrapping_add(1);
         match news {
-            News::Drives => self.load_row(DRIVES),
+            News::Drives => {
+                self.load_row(DRIVES);
+                self.load_drives();
+            }
             News::Home(request, shelf, brought) => self.learn_home(request, shelf, brought),
             News::Part {
                 shelf,
@@ -414,14 +417,15 @@ impl State {
                     grid.trouble = failure.as_ref().map(notice);
                 }
             }
-            News::Genres(shelf, genres) => {
-                if self.is_server(shelf) {
-                    self.home.genres = Some(genres);
+            News::Genres(request, genres) => {
+                if self.home.genres_asked == request {
+                    self.home.genres = genres;
                     self.home.arrange(&self.shelves());
                 }
             }
             News::About(series, about) => {
-                self.home.known.insert(series, about);
+                let told = self.home.told.entry(series).or_default();
+                told.about = Some(about);
             }
             News::Details(request, details) => self.learn_details(request, details),
             News::Pages(request, key, pages) => self.learn_pages(request, &key, pages),
@@ -459,11 +463,25 @@ impl State {
     /// The focus rests where it is on the home screen: there is time to tell more
     /// about it.
     pub fn rest(&mut self) {
-        if let Some(featured) = self.home.featured()
-            && self.home.about(featured.series()).is_none()
-        {
-            let series = featured.series().clone();
-            self.orders.push(Order::About(series));
+        let featured = self.home.featured().map(|it| it.series().clone());
+        if let Some(series) = featured {
+            let told = self.home.told.entry(series.clone()).or_default();
+            if !std::mem::replace(&mut told.is_asked, true) {
+                self.orders.push(Order::About(series));
+            }
+        }
+    }
+
+    /// Asks again for all that the drives have, where it is shown.
+    fn load_drives(&mut self) {
+        let subject = Subject::Category(DRIVES, None);
+        for grid in self.grids.iter_mut().filter(|it| it.subject == subject) {
+            (grid.parts, grid.waiting) = (0, true);
+            self.orders.push(Order::Part {
+                shelf: DRIVES,
+                category: None,
+                part: 0,
+            });
         }
     }
 
@@ -475,9 +493,15 @@ impl State {
         let trouble = match brought {
             Ok(rows) => {
                 self.home.brought.insert(shelf, rows);
-                if shelf != DRIVES && self.home.genres.is_none() {
-                    self.orders.push(Order::Genres(shelf));
+                if shelf != DRIVES {
+                    let request = self.next_request();
+                    self.home.genres_asked = request;
+                    self.orders.push(Order::Genres(request, shelf));
                 }
+                // It may tell otherwise now.
+                let told = self.home.told.iter_mut();
+                let its_own = told.filter(|(key, _)| key.shelf == shelf);
+                its_own.for_each(|(_, told)| told.is_asked = false);
                 None
             }
             // What it brought before is still there to see.
@@ -498,10 +522,15 @@ impl State {
         };
         match result {
             Ok(listed) => {
+                // The drives may have changed since they were asked before.
+                if part == 0 {
+                    grid.series.clear();
+                }
                 grid.parts += 1;
                 // A server that has nothing more to say may not say so.
                 grid.waiting = listed.more && !listed.series.is_empty();
                 grid.series.extend(listed.series);
+                grid.focus = grid.focus.min(grid.series.len().saturating_sub(1));
                 if grid.waiting
                     && let Subject::Category(shelf, category) = subject
                 {
@@ -641,7 +670,8 @@ impl State {
             self.home.awaited.remove(&shelf);
         }
         self.home.trouble = None;
-        self.home.genres = None;
+        self.home.genres = Vec::new();
+        self.home.genres_asked = 0;
         self.home.copied = Copied::default();
     }
 
@@ -845,6 +875,7 @@ impl State {
             page.button = 0;
         }
         if self.page() == Page::Home {
+            self.home.led = Led::Rows;
             self.home.row = self.home.rows.first().map(|_| 0);
             if let Some(column) = self.home.columns.first_mut() {
                 *column = 0;
@@ -907,12 +938,18 @@ impl State {
 
     fn press_home(&mut self, button: Button) {
         let home = &mut self.home;
-        home.is_moved = true;
+        home.led = if home.row.is_some() {
+            Led::Rows
+        } else {
+            Led::Top
+        };
         let Some(row) = home.row else {
             match button {
                 Button::Left if home.top > 0 => home.top -= 1,
                 Button::Right if home.top + 1 < home.tops.len() => home.top += 1,
-                Button::Down if !home.rows.is_empty() => home.row = Some(0),
+                Button::Down if !home.rows.is_empty() => {
+                    (home.led, home.row) = (Led::Rows, Some(0));
+                }
                 Button::Confirm => self.press_top(),
                 Button::Back => self.ask(Dialog::Quit),
                 _ => self.nudge(button),
@@ -921,7 +958,7 @@ impl State {
         };
         let column = home.columns[row];
         match button {
-            Button::Up if row == 0 => home.row = None,
+            Button::Up if row == 0 => (home.led, home.row) = (Led::Top, None),
             Button::Up => home.row = Some(row - 1),
             Button::Down if row + 1 < home.rows.len() => home.row = Some(row + 1),
             Button::Previous if row > 0 => home.row = Some(row.saturating_sub(LEAP)),

@@ -22,6 +22,9 @@ use crate::shelves::Shelves;
 const READERS: usize = 6;
 /// How many of them read covers at most: the others are left to the pages.
 const COVER_READERS: usize = 4;
+/// In bytes: the last covers, as their files hold them, which the home screen
+/// shows at several sizes.
+const MOST_COVERS: usize = 16 << 20;
 /// In bytes: the pages that are seen, as their files hold them, to enlarge them
 /// at once.
 const MOST_PAGES: usize = 64 << 20;
@@ -113,6 +116,7 @@ struct Inner {
     shelves: Arc<Shelves>,
     waiting: Mutex<Waiting>,
     more: Condvar,
+    covers: Memo<(ShelfId, Cover), Vec<u8>>,
     pages: Memo<(Key, usize), DynamicImage>,
     fitted: Memo<(Subject, u32), Picture>,
     room: Room,
@@ -143,6 +147,7 @@ impl Gallery {
             shelves,
             waiting: Mutex::default(),
             more: Condvar::new(),
+            covers: Memo::new(MOST_COVERS, Vec::len),
             pages: Memo::new(MOST_PAGES, |page| page.as_bytes().len()),
             fitted: Memo::new(MOST_FITTED, |picture| picture.pixels.len()),
             // One of the processors is left to the view.
@@ -174,6 +179,7 @@ impl Gallery {
 
     /// Forgets the pictures of a shelf: others may have taken their places.
     pub fn forget(&self, shelf: ShelfId) {
+        self.0.covers.forget(|(of, _)| *of == shelf);
         self.0.pages.forget(|(book, _)| book.shelf == shelf);
         self.0.fitted.forget(|(subject, _)| match subject {
             Subject::Cover(of, _) => *of == shelf,
@@ -288,7 +294,9 @@ impl Inner {
                 Ok(picture::fit(&whole, asked.width)?)
             }
             Subject::Cover(shelf, cover) => {
-                let file = self.shelves.of(*shelf)?.cover(cover)?;
+                let file = self.covers.get(&(*shelf, cover.clone()), || {
+                    self.shelves.of(*shelf)?.cover(cover)
+                })?;
                 let (whole, _place) = picture::decode(&file, &self.room)?;
                 Ok(picture::fit(&whole, asked.width)?)
             }

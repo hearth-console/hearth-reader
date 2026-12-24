@@ -19,7 +19,7 @@ use crate::marks::{Marks, Owed};
 use crate::notes::Notes;
 use crate::reading::Habit;
 use crate::server::{self, Account};
-use crate::shelf::{self, Book, Category, Inside, Pages, Part, Progress, ShelfId};
+use crate::shelf::{self, Book, Category, Inside, Pages, Part, Progress, Shelf, ShelfId};
 use crate::shelves::Shelves;
 use crate::state::{DRIVES, HomeRows, News, Order, Preferences, Request};
 
@@ -193,6 +193,37 @@ impl Drop for Workers {
     }
 }
 
+/// The last series of each of these categories, and the last failure of the shelf,
+/// which may leave some out.
+fn latest(
+    shelf: &dyn Shelf,
+    categories: Vec<Category>,
+    most: usize,
+    fewest: usize,
+) -> (Vec<(Category, Part)>, Option<shelf::Error>) {
+    let mut rows = Vec::new();
+    let mut failure = None;
+    for category in categories {
+        if rows.len() == most {
+            break;
+        }
+        match shelf.latest(Some(&category)) {
+            Ok(part) if part.series.len() < fewest => {}
+            Ok(part) => rows.push((category, part)),
+            Err(error) => {
+                warn!(%error, "some series of the server are not shown");
+                let is_away = matches!(error, shelf::Error::Server(server::Error::Unreachable(_)));
+                failure = Some(error);
+                // Each of the others would be waited for in vain.
+                if is_away {
+                    break;
+                }
+            }
+        }
+    }
+    (rows, failure)
+}
+
 fn next(orders: &Mutex<Receiver<Order>>) -> Option<Order> {
     let orders = orders.lock().unwrap_or_else(PoisonError::into_inner);
     orders.recv().ok()
@@ -224,8 +255,8 @@ impl Desk {
                     result,
                 }
             }
-            Order::Genres(id) => match self.genres(id) {
-                Ok(genres) => News::Genres(id, genres),
+            Order::Genres(request, id) => match self.genres(id) {
+                Ok(genres) => News::Genres(request, genres),
                 Err(error) => {
                     warn!(%error, "the genres of the server are not shown");
                     return None;
@@ -339,26 +370,16 @@ impl Desk {
             let latest = vec![(None, shelf.latest(None)?)];
             return Ok(HomeRows { started, latest });
         }
-        let mut latest = Vec::new();
-        let mut failure = None;
-        for library in shelf.libraries()? {
-            match shelf.latest(Some(&library)) {
-                Ok(series) => latest.push((Some(library), series)),
-                Err(error) => {
-                    warn!(%error, "a library of the server is not shown");
-                    let is_away =
-                        matches!(error, shelf::Error::Server(server::Error::Unreachable(_)));
-                    failure = Some(error);
-                    // Each of the others would be waited for in vain.
-                    if is_away {
-                        break;
-                    }
-                }
-            }
-        }
+        let (latest, failure) = latest(&*shelf, shelf.libraries()?, usize::MAX, 0);
+        let latest = latest
+            .into_iter()
+            .map(|(library, part)| (Some(library), part));
         match failure {
-            Some(error) if latest.is_empty() => Err(error),
-            _ => Ok(HomeRows { started, latest }),
+            Some(error) if latest.len() == 0 => Err(error),
+            _ => Ok(HomeRows {
+                started,
+                latest: latest.collect(),
+            }),
         }
     }
 
@@ -373,17 +394,12 @@ impl Desk {
                 format!("{day} {}", genre.id).as_bytes(),
             )
         });
-        let mut rows = Vec::new();
-        for genre in genres.into_iter().take(MOST_GENRES_ASKED) {
-            let part = shelf.latest(Some(&genre))?;
-            if part.series.len() >= FEWEST_OF_GENRE {
-                rows.push((genre, part));
-            }
-            if rows.len() == MOST_GENRES {
-                break;
-            }
+        genres.truncate(MOST_GENRES_ASKED);
+        let (rows, failure) = latest(&*shelf, genres, MOST_GENRES, FEWEST_OF_GENRE);
+        match failure {
+            Some(error) if rows.is_empty() => Err(error),
+            _ => Ok(rows),
         }
-        Ok(rows)
     }
 
     fn sign_out(&self) -> shelf::Result<()> {

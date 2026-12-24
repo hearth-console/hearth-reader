@@ -11,9 +11,11 @@ Item {
 
     required property Metrics metrics
     // Of the picture, without its width; empty for none.
-    required property string address
+    property string address
     // Where the dark is whole.
     required property real darkFrom
+    // Of what is written on the left. It is read over a white cover too.
+    required property real textWidth
 
     // So few pixels are a blur by themselves, which costs nothing to draw.
     readonly property int blurWidth: 24
@@ -80,13 +82,38 @@ Item {
         width: parent.width
         height: root.darkFrom
         gradient: Gradient {
+            orientation: Gradient.Horizontal
+
             GradientStop {
                 position: 0
-                color: Qt.alpha(Tokens.bgBase, 0.35)
+                color: Qt.alpha(Tokens.bgBase, 0.75)
+            }
+            GradientStop {
+                position: Math.min(1, root.textWidth / root.width)
+                color: Qt.alpha(Tokens.bgBase, 0.65)
+            }
+            GradientStop {
+                position: 1
+                color: Qt.alpha(Tokens.bgBase, root.textWidth < root.width ? 0 : 0.65)
+            }
+        }
+    }
+
+    Rectangle {
+        width: parent.width
+        height: root.darkFrom
+        gradient: Gradient {
+            GradientStop {
+                position: 0
+                color: Qt.alpha(Tokens.bgBase, 0.75)
+            }
+            GradientStop {
+                position: 0.2
+                color: Qt.alpha(Tokens.bgBase, 0.65)
             }
             GradientStop {
                 position: 0.4
-                color: Qt.alpha(Tokens.bgBase, 0.15)
+                color: Qt.alpha(Tokens.bgBase, 0.1)
             }
             GradientStop {
                 position: 1

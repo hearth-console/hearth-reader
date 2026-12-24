@@ -5,29 +5,25 @@ use std::collections::HashMap;
 use super::{DRIVES, HomeRows, Request};
 use crate::copies::Copied;
 use crate::server;
-use crate::shelf::{self, Book, Key, Library, Part, Series, ShelfId};
+use crate::shelf::{self, Book, Category, Details, Key, Part, Series, ShelfId};
 
-/// The buttons at the top of the home screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What is at the top of the home screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Top {
     Search,
+    /// All that a shelf has, or a library of a server.
+    Category(ShelfId, Option<Category>),
     Settings,
     Quit,
-}
-
-impl Top {
-    pub const ALL: [Self; 3] = [Self::Search, Self::Settings, Self::Quit];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Started(Vec<Book>),
-    /// A line of the series of the drives, and which of them it starts with.
-    Drives(usize, Vec<Series>),
     /// The series of the server that have books on this device.
     Copies(Vec<Series>),
-    /// The last series of a library.
-    Latest(Library, Part),
+    /// The last series of a category, or of the drives, which have none.
+    Latest(ShelfId, Option<Category>, Part),
     /// Something for the reader to do, in place of what is not there.
     Notice(Notice),
 }
@@ -36,9 +32,9 @@ impl Row {
     pub fn len(&self) -> usize {
         match self {
             Self::Started(books) => books.len(),
-            Self::Drives(_, series) | Self::Copies(series) => series.len(),
+            Self::Copies(series) => series.len(),
             // When there are more, the last card opens them all.
-            Self::Latest(_, part) => part.series.len() + usize::from(part.more),
+            Self::Latest(.., part) => part.series.len() + usize::from(part.more),
             Self::Notice(_) => 1,
         }
     }
@@ -47,15 +43,39 @@ impl Row {
         self.len() == 0
     }
 
-    pub(super) fn is_line(&self) -> bool {
-        matches!(self, Self::Drives(..))
+    fn series(&self) -> &[Series] {
+        match self {
+            Self::Copies(series) => series,
+            Self::Latest(.., part) => &part.series,
+            Self::Started(_) | Self::Notice(_) => &[],
+        }
     }
 
     fn is_like(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Drives(a, _), Self::Drives(b, _)) => a == b,
-            (Self::Latest(a, _), Self::Latest(b, _)) => a == b,
+            (Self::Latest(a, of, _), Self::Latest(b, from, _)) => (a, of) == (b, from),
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
+/// What the home screen tells of a series, once the focus rests on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct About {
+    pub authors: Vec<String>,
+    pub genres: Vec<String>,
+    pub summary: String,
+    /// How many there are.
+    pub books: usize,
+}
+
+impl From<Details> for About {
+    fn from(details: Details) -> Self {
+        Self {
+            authors: details.authors,
+            genres: details.genres,
+            summary: details.summary,
+            books: details.books.len(),
         }
     }
 }
@@ -72,44 +92,34 @@ pub enum Notice {
     Failed,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Home {
     /// What each shelf brought.
     pub(super) brought: HashMap<ShelfId, HomeRows>,
+    /// The series of some genres of the server, once it told.
+    pub(super) genres: Option<Vec<(Category, Part)>>,
     pub(super) trouble: Option<Notice>,
     /// What is on this device of the books of the server.
     pub(super) copied: Copied,
     /// The shelves that have not answered yet, and what they were asked last.
     pub(super) awaited: HashMap<ShelfId, Request>,
-    /// How many series of the drives are side by side.
-    pub(super) across: usize,
+    pub(super) known: HashMap<Key, About>,
     pub rows: Vec<Row>,
     /// `None` while the top has the focus.
     pub row: Option<usize>,
+    /// Whether the reader has moved the focus, which stays on the first row until
+    /// then.
+    pub(super) is_moved: bool,
+    pub tops: Vec<Top>,
     pub top: usize,
     /// Where the focus is in each row, or comes back to.
     pub columns: Vec<usize>,
 }
 
-impl Default for Home {
-    fn default() -> Self {
-        Self {
-            brought: HashMap::new(),
-            trouble: None,
-            copied: Copied::default(),
-            awaited: HashMap::new(),
-            across: 1,
-            rows: Vec::new(),
-            row: None,
-            top: 0,
-            columns: Vec::new(),
-        }
-    }
-}
-
 impl Home {
     /// Makes the rows of the home screen, and leaves the focus on the same one.
     pub(super) fn arrange(&mut self, shelves: &[ShelfId]) {
+        self.arrange_top(shelves);
         let of = |shelf: &ShelfId| self.brought.get(shelf);
         let mut started: Vec<Book> = shelves
             .iter()
@@ -128,19 +138,11 @@ impl Home {
             if *shelf != DRIVES {
                 rows.push(Row::Copies(self.copied.series.clone()));
             }
-            for (library, part) in of(shelf).into_iter().flat_map(|rows| rows.latest.clone()) {
-                match library {
-                    Some(library) if !part.series.is_empty() => {
-                        rows.push(Row::Latest(library, part));
-                    }
-                    Some(_) => {}
-                    None => {
-                        let lines = part.series.chunks(self.across).enumerate();
-                        rows.extend(
-                            lines.map(|(line, them)| Row::Drives(line * self.across, them.into())),
-                        );
-                    }
-                }
+            let latest = of(shelf).into_iter().flat_map(|rows| rows.latest.clone());
+            rows.extend(latest.map(|(category, part)| Row::Latest(*shelf, category, part)));
+            if *shelf != DRIVES {
+                let genres = self.genres.iter().flatten().cloned();
+                rows.extend(genres.map(|(genre, part)| Row::Latest(*shelf, Some(genre), part)));
             }
         }
         rows.retain(|row| !row.is_empty());
@@ -150,7 +152,6 @@ impl Home {
             rows.push(Row::Notice(Notice::Link));
         }
 
-        let held = self.held();
         let before = std::mem::replace(&mut self.rows, rows);
         let columns = std::mem::take(&mut self.columns);
         let find = |row: &Row| before.iter().position(|it| it.is_like(row));
@@ -158,69 +159,77 @@ impl Home {
             .rows
             .iter()
             .map(|row| {
-                let column = find(row).and_then(|index| columns.get(index).copied());
-                column.unwrap_or_default().min(row.len() - 1)
+                let index = find(row);
+                let column = index.and_then(|index| columns.get(index).copied());
+                let column = column.unwrap_or_default();
+                // The focus stays on its series, whatever comes around it.
+                let held = index.and_then(|index| before[index].series().get(column));
+                let same = held.and_then(|held| {
+                    let mut series = row.series().iter();
+                    series.position(|series| series.key == held.key)
+                });
+                same.unwrap_or(column).min(row.len() - 1)
             })
             .collect();
-        let is_first = before.is_empty();
         let last = self.rows.len().checked_sub(1);
         self.row = match self.row.and_then(|row| before.get(row)) {
+            _ if !self.is_moved => last.map(|_| 0),
             Some(row) => {
                 let same = self.rows.iter().position(|it| it.is_like(row));
                 same.or(last.map(|last| last.min(self.row.unwrap_or_default())))
             }
-            None if is_first => last.map(|_| 0),
             None => None,
         };
-        if let Some(held) = held {
-            self.hold(held);
-        }
     }
 
-    /// Which series of the drives has the focus, and its place among them.
-    fn held(&self) -> Option<(Key, usize)> {
-        let row = self.row?;
+    fn arrange_top(&mut self, shelves: &[ShelfId]) {
+        let mut tops = vec![Top::Search];
+        for shelf in shelves.iter().rev() {
+            let latest = self
+                .brought
+                .get(shelf)
+                .into_iter()
+                .flat_map(|it| &it.latest);
+            let filled = latest.filter(|(_, part)| !part.series.is_empty());
+            tops.extend(filled.map(|(category, _)| Top::Category(*shelf, category.clone())));
+        }
+        tops.extend([Top::Settings, Top::Quit]);
+        let before = std::mem::replace(&mut self.tops, tops);
+        let same = before.get(self.top);
+        let same = same.and_then(|top| self.tops.iter().position(|it| it == top));
+        self.top = same.unwrap_or_default();
+    }
+
+    /// What the home screen tells about: where the focus is among the rows, or
+    /// comes back to.
+    pub fn featured(&self) -> Option<Featured<'_>> {
+        let row = self.row.unwrap_or_default();
+        let column = *self.columns.get(row)?;
         match self.rows.get(row)? {
-            Row::Drives(first, series) => {
-                let column = *self.columns.get(row)?;
-                Some((series.get(column)?.key.clone(), first + column))
-            }
-            _ => None,
+            Row::Started(books) => books.get(column).map(Featured::Book),
+            Row::Copies(series) => series.get(column).map(Featured::Series),
+            Row::Latest(.., part) => part.series.get(column).map(Featured::Series),
+            Row::Notice(_) => None,
         }
     }
 
-    /// Gives the focus to this series of the drives, or to the one that took its
-    /// place.
-    fn hold(&mut self, (key, place): (Key, usize)) {
-        let series = self.rows.iter().filter_map(|row| match row {
-            Row::Drives(_, series) => Some(series),
-            _ => None,
-        });
-        let same = series.flatten().position(|series| series.key == key);
-        let place = same.unwrap_or(place);
-        let rows = self.rows.iter().enumerate().rev();
-        let line = rows
-            .filter_map(|(row, it)| match it {
-                Row::Drives(first, series) => Some((row, *first, series.len())),
-                _ => None,
-            })
-            .find(|(_, first, _)| *first <= place);
-        if let Some((row, first, count)) = line {
-            self.row = Some(row);
-            self.columns[row] = (place - first).min(count - 1);
-        }
+    pub fn about(&self, series: &Key) -> Option<&About> {
+        self.known.get(series)
     }
+}
 
-    /// Moves the focus to another row. The lines of the drives are a grid: it
-    /// goes straight up and down there.
-    pub(super) fn go_to(&mut self, row: usize) {
-        if let Some(from) = self.row
-            && self.rows[from].is_line()
-            && self.rows[row].is_line()
-        {
-            self.columns[row] = self.columns[from].min(self.rows[row].len() - 1);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Featured<'a> {
+    Book(&'a Book),
+    Series(&'a Series),
+}
+
+impl Featured<'_> {
+    pub fn series(&self) -> &Key {
+        match self {
+            Self::Book(book) => &book.series,
+            Self::Series(series) => &series.key,
         }
-        self.row = Some(row);
     }
 }
 

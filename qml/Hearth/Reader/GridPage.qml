@@ -18,8 +18,12 @@ Item {
         reader: root.reader
         metrics: root.metrics
         titleWidth: Math.min(1400 * root.metrics.unit, root.width - 400 * root.metrics.unit)
-        //: The title of what a search found. %1 is what was typed.
-        title: root.view.search !== undefined ? qsTr("“%1”").arg(root.view.search) : root.view.library ?? ""
+        title: {
+            if (root.view.search !== undefined)
+                //: The title of what a search found. %1 is what was typed.
+                return qsTr("“%1”").arg(root.view.search);
+            return root.view.category ?? Words.onDrives();
+        }
     }
 
     Waiting {

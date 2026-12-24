@@ -37,7 +37,8 @@ use crate::files;
 use crate::naming::Name;
 use crate::notes::Notes;
 use crate::shelf::{
-    self, Book, Cover, Details, Inside, Key, Library, Pages, Part, Progress, Series, Shelf, ShelfId,
+    self, Book, Category, CategoryKind, Cover, Details, Inside, Key, Pages, Part, Progress, Series,
+    Shelf, ShelfId,
 };
 use feed::{Entry, Feed, Search};
 
@@ -469,7 +470,8 @@ impl Opds {
             unread: None,
         };
         Details {
-            authors: shelf::authors(entry.authors.iter().cloned()),
+            authors: shelf::once_each(entry.authors.iter().cloned()),
+            genres: Vec::new(),
             summary: String::new(),
             flow: None,
             books: vec![self.book(&series, id.to_owned(), entry)],
@@ -497,6 +499,7 @@ impl Opds {
             books: books.collect(),
             series,
             authors,
+            genres: Vec::new(),
             summary: String::new(),
             flow: None,
         }
@@ -611,19 +614,21 @@ impl Opds {
 }
 
 impl Shelf for Opds {
-    fn libraries(&self) -> shelf::Result<Vec<Library>> {
+    fn libraries(&self) -> shelf::Result<Vec<Category>> {
         let root = &self.client.root;
         let feed = self.whole(root)?;
         let is_list = feed.entries.len() > MOST_LIBRARIES;
         if is_list || feed.entries.iter().any(Entry::is_book) {
-            return Ok(vec![Library {
+            return Ok(vec![Category {
+                kind: CategoryKind::Library,
                 id: Spot::feed(root).id(),
                 name: feed.title,
             }]);
         }
         let mut libraries = Vec::new();
         libraries.extend(feed.entries.into_iter().filter_map(|entry| {
-            Some(Library {
+            Some(Category {
+                kind: CategoryKind::Library,
                 id: Spot::feed(&entry.feed?).id(),
                 name: entry.title,
             })
@@ -662,16 +667,16 @@ impl Shelf for Opds {
         Ok(shelf::started(all))
     }
 
-    fn latest(&self, library: Option<&str>) -> shelf::Result<Part> {
-        let mut part = self.all(library, 0)?;
+    fn latest(&self, category: Option<&Category>) -> shelf::Result<Part> {
+        let mut part = self.all(category, 0)?;
         part.more |= part.series.len() > ROW;
         part.series.truncate(ROW);
         Ok(part)
     }
 
-    fn all(&self, library: Option<&str>, part: usize) -> shelf::Result<Part> {
-        let feed = match library {
-            Some(id) => Spot::of(id).ok_or(shelf::Error::Gone)?.feed,
+    fn all(&self, category: Option<&Category>, part: usize) -> shelf::Result<Part> {
+        let feed = match category {
+            Some(it) => Spot::of(&it.id).ok_or(shelf::Error::Gone)?.feed,
             None => self.client.root.clone(),
         };
         let url = if part == 0 {

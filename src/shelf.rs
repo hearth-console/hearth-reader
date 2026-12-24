@@ -17,10 +17,18 @@ pub struct Key {
     pub id: String,
 }
 
+/// Some of the series of a shelf, that a server puts together.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Library {
+pub struct Category {
+    pub kind: CategoryKind,
     pub id: String,
     pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CategoryKind {
+    Library,
+    Genre,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,15 +75,16 @@ pub enum Flow {
     Down,
 }
 
-/// Those who made a book, once each: one who both wrote and drew it is told twice.
-pub fn authors(names: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut authors = Vec::new();
+/// Those who made a book, or its genres, once each: one who both wrote and drew
+/// it is told twice.
+pub fn once_each(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut once = Vec::new();
     for name in names {
-        if !name.is_empty() && !authors.contains(&name) {
-            authors.push(name);
+        if !name.is_empty() && !once.contains(&name) {
+            once.push(name);
         }
     }
-    authors
+    once
 }
 
 /// A series, and what is in it.
@@ -83,6 +92,7 @@ pub fn authors(names: impl IntoIterator<Item = String>) -> Vec<String> {
 pub struct Details {
     pub series: Series,
     pub authors: Vec<String>,
+    pub genres: Vec<String>,
     pub summary: String,
     /// `None` when nothing tells.
     pub flow: Option<Flow>,
@@ -185,7 +195,7 @@ pub enum Cover {
     Book(String),
 }
 
-/// Some of the series of a library.
+/// Some of the series of a category.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     pub series: Vec<Series>,
@@ -224,15 +234,19 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Its calls block, and may be made from several threads.
 pub trait Shelf: Send + Sync {
-    fn libraries(&self) -> Result<Vec<Library>>;
+    fn libraries(&self) -> Result<Vec<Category>>;
+    /// The genres that it knows of; none where it does not tell them.
+    fn genres(&self) -> Result<Vec<Category>> {
+        Ok(Vec::new())
+    }
     /// The books under way, and those that come after one that is finished; the
     /// last read first.
     fn started(&self) -> Result<Vec<Book>>;
-    /// The last series that changed in a library, or in all of them.
-    fn latest(&self, library: Option<&str>) -> Result<Part>;
-    /// All the series of a library, in alphabetical order, by parts counted
+    /// The last series that changed in a category, or in all of them.
+    fn latest(&self, category: Option<&Category>) -> Result<Part>;
+    /// All the series of a category, in alphabetical order, by parts counted
     /// from 0.
-    fn all(&self, library: Option<&str>, part: usize) -> Result<Part>;
+    fn all(&self, category: Option<&Category>, part: usize) -> Result<Part>;
     fn search(&self, words: &str) -> Result<Vec<Series>>;
     fn details(&self, series: &str) -> Result<Details>;
     /// The same, for a series that may hold others.
@@ -283,6 +297,7 @@ mod tests {
             books: books.collect(),
             series,
             authors: Vec::new(),
+            genres: Vec::new(),
             summary: String::new(),
             flow: None,
         }

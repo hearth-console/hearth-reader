@@ -294,7 +294,7 @@ fn blake(first: &str) -> Answer {
             "id": "blake",
             "booksCount": 2,
             "booksReadCount": 0,
-            "metadata": { "title": "Blake", "summary": "", "readingDirection": "" },
+            "metadata": { "title": "Blake", "summary": "", "readingDirection": "", "genres": [] },
             "booksMetadata": { "authors": [], "summary": "" },
         }),
         "/api/v1/books/list" => json!({ "content": [book(1), book(2)], "last": true }),
@@ -419,7 +419,7 @@ fn a_catalogue_is_read_from_its_files() -> TestResult {
     let shelf = server::open(&account, 1, &places)?;
     let libraries = shelf.libraries()?;
     assert_eq!(libraries[0].name, "All");
-    let series = shelf.latest(Some(&libraries[0].id))?.series;
+    let series = shelf.latest(Some(&libraries[0]))?.series;
     let details = shelf.details(&series[0].key.id)?;
     let book = &details.books[0].key.id;
     assert!(shelf.pages(book).is_err());
@@ -491,7 +491,7 @@ fn a_book_without_a_cover_is_copied_from_a_catalogue() -> TestResult {
     let id = owing.shelves.link(&sign_in(server)?)?;
     let (shelf, copies) = (owing.shelves.of(id)?, owing.shelves.copies(id));
     let copies = copies.ok_or("no copies")?;
-    let library = shelf.libraries()?.remove(0).id;
+    let library = shelf.libraries()?.remove(0);
     let series = shelf.latest(Some(&library))?.series.remove(0);
     let details = shelf.details(&series.key.id)?;
     let book = details.books[0].key.clone();
@@ -601,7 +601,7 @@ fn a_file_is_fetched_from_where_it_was_left() -> TestResult {
     })?;
     let state = tempfile::tempdir()?;
     let shelf = server::open(&sign_in(server)?, 1, &state.path().join("read.json"))?;
-    let library = shelf.libraries()?.remove(0).id;
+    let library = shelf.libraries()?.remove(0);
     let book = shelf.latest(Some(&library))?.series.remove(0).key.id;
     shelf.hold(&book);
     assert!(shelf.pages(&book).is_err());

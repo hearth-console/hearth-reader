@@ -33,6 +33,11 @@ QtObject {
         }
     }
 
+    function onDrives(): string {
+        //: Comics of a drive plugged into the console.
+        return qsTr("On the USB drive");
+    }
+
     function trouble(name: string): string {
         switch (name) {
         case "unreachable":

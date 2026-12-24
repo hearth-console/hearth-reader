@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use super::{Error, Result, Site, probe, read};
 use crate::naming::{Kind, Name};
 use crate::shelf::{
-    self, Book, Cover, Details, Flow, Key, Library, Pages, Part, Progress, Series, Shelf, ShelfId,
-    Size,
+    self, Book, Category, CategoryKind, Cover, Details, Flow, Key, Pages, Part, Progress, Series,
+    Shelf, ShelfId, Size,
 };
 
 /// How many series a row of the home screen shows at most.
@@ -127,6 +127,13 @@ struct Metadata {
     summary: Option<String>,
     writers: Vec<Person>,
     pencillers: Vec<Person>,
+    genres: Vec<Genre>,
+}
+
+#[derive(Deserialize)]
+struct Genre {
+    id: u32,
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -266,7 +273,13 @@ impl Kavita {
         series.map(|it| self.one(it.series_id, it.name)).collect()
     }
 
-    fn list(&self, library: Option<&str>, number: usize, size: usize, by: u32) -> Result<Part> {
+    fn list(
+        &self,
+        category: Option<&Category>,
+        number: usize,
+        size: usize,
+        by: u32,
+    ) -> Result<Part> {
         // The number of a page, from 1.
         let (number, many) = (number.to_string(), size.to_string());
         let is_by_name = by == BY_NAME;
@@ -275,7 +288,7 @@ impl Kavita {
             "entityType": 0,
             "combination": 1,
             "limitTo": 0,
-            "statements": library.map(in_library).into_iter().collect::<Vec<_>>(),
+            "statements": category.map(within).into_iter().collect::<Vec<_>>(),
             "sortOptions": { "sortField": by, "isAscending": is_by_name },
         });
         let query = [("PageNumber", &*number), ("PageSize", &*many)];
@@ -317,11 +330,16 @@ impl Kavita {
 const BY_NAME: u32 = 1;
 const BY_LAST_CHAPTER: u32 = 4;
 
-/// The series of a library, in the words of the server.
-fn in_library(library: &str) -> Value {
+/// The series of a category, in the words of the server.
+fn within(category: &Category) -> Value {
+    const GENRES: u32 = 18;
     const LIBRARIES: u32 = 19;
     const EQUAL: u32 = 0;
-    json!({ "field": LIBRARIES, "comparison": EQUAL, "value": library })
+    let field = match category.kind {
+        CategoryKind::Library => LIBRARIES,
+        CategoryKind::Genre => GENRES,
+    };
+    json!({ "field": field, "comparison": EQUAL, "value": category.id })
 }
 
 impl SeriesDto {
@@ -340,18 +358,29 @@ fn book_id(id: &str) -> shelf::Result<BookId> {
 }
 
 impl Shelf for Kavita {
-    fn libraries(&self) -> shelf::Result<Vec<Library>> {
+    fn libraries(&self) -> shelf::Result<Vec<Category>> {
         /// Those that hold novels.
         const WITHOUT_PICTURES: [u32; 2] = [2, 4];
         let libraries: Vec<LibraryDto> = self.site.get("api/Library/libraries", &[])?;
         let libraries = libraries.into_iter();
         Ok(libraries
             .filter(|library| !WITHOUT_PICTURES.contains(&library.kind))
-            .map(|library| Library {
+            .map(|library| Category {
+                kind: CategoryKind::Library,
                 id: library.id.to_string(),
                 name: library.name,
             })
             .collect())
+    }
+
+    fn genres(&self) -> shelf::Result<Vec<Category>> {
+        let genres: Vec<Genre> = self.site.get("api/Metadata/genres", &[])?;
+        let genres = genres.into_iter().map(|genre| Category {
+            kind: CategoryKind::Genre,
+            id: genre.id.to_string(),
+            name: genre.title,
+        });
+        Ok(genres.collect())
     }
 
     fn started(&self) -> shelf::Result<Vec<Book>> {
@@ -365,6 +394,7 @@ impl Shelf for Kavita {
             let details = Details {
                 series: self.one(series.id, series.title()),
                 authors: Vec::new(),
+                genres: Vec::new(),
                 summary: String::new(),
                 flow: None,
                 books,
@@ -375,12 +405,12 @@ impl Shelf for Kavita {
         Ok(started)
     }
 
-    fn latest(&self, library: Option<&str>) -> shelf::Result<Part> {
-        Ok(self.list(library, 1, ROW, BY_LAST_CHAPTER)?)
+    fn latest(&self, category: Option<&Category>) -> shelf::Result<Part> {
+        Ok(self.list(category, 1, ROW, BY_LAST_CHAPTER)?)
     }
 
-    fn all(&self, library: Option<&str>, part: usize) -> shelf::Result<Part> {
-        Ok(self.list(library, part + 1, PART, BY_NAME)?)
+    fn all(&self, category: Option<&Category>, part: usize) -> shelf::Result<Part> {
+        Ok(self.list(category, part + 1, PART, BY_NAME)?)
     }
 
     fn search(&self, words: &str) -> shelf::Result<Vec<Series>> {
@@ -396,7 +426,8 @@ impl Shelf for Kavita {
         let people = about.writers.into_iter().chain(about.pencillers);
         Ok(Details {
             series: self.one(series.id, series.title()),
-            authors: shelf::authors(people.map(|person| person.name)),
+            authors: shelf::once_each(people.map(|person| person.name)),
+            genres: about.genres.into_iter().map(|genre| genre.title).collect(),
             summary: about.summary.unwrap_or_default(),
             flow: (library == MANGA).then_some(Flow::RightToLeft),
             books,

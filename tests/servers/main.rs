@@ -22,7 +22,7 @@ use hearth_reader::notes::Notes;
 use hearth_reader::picture;
 use hearth_reader::room::Room;
 use hearth_reader::server::{self, Account, Error};
-use hearth_reader::shelf::{Cover, Details, Flow, Inside, Progress, Shelf};
+use hearth_reader::shelf::{Category, CategoryKind, Cover, Details, Flow, Inside, Progress, Shelf};
 use hearth_reader::shelves::Shelves;
 use hearth_reader::state::DRIVES;
 
@@ -34,7 +34,7 @@ const PASSWORD: &str = "potion12";
 fn read(shelf: &dyn Shelf) -> TestResult {
     let libraries = shelf.libraries()?;
     let manga = libraries.iter().find(|library| library.name == "Mangas");
-    let manga = Some(manga.ok_or("no library of manga")?.id.as_str());
+    let manga = Some(manga.ok_or("no library of manga")?);
     assert_eq!(shelf.latest(None)?.series.len(), 3);
     assert_eq!(shelf.all(None, 0)?.series.len(), 3);
 
@@ -43,6 +43,11 @@ fn read(shelf: &dyn Shelf) -> TestResult {
     let titles: Vec<&str> = all.series.iter().map(|it| it.title.as_str()).collect();
     assert_eq!(titles, ["Harbour"]);
     assert_eq!(shelf.latest(manga)?.series.len(), 1);
+    let genres = shelf.genres()?;
+    let names: Vec<&str> = genres.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(names, ["Mystery"]);
+    assert_eq!(shelf.latest(genres.first())?.series, all.series);
+    assert_eq!(shelf.all(genres.first(), 0)?.series, all.series);
     assert_eq!(shelf.search("harb")?.len(), 1);
     let series = &all.series[0].key.id;
     assert!(!shelf.cover(&Cover::Series(series.clone()))?.is_empty());
@@ -52,6 +57,7 @@ fn read(shelf: &dyn Shelf) -> TestResult {
         shelf.mark(&book.key.id, Progress::default())?;
     }
     assert_eq!(details.authors, ["Ada Writer"]);
+    assert_eq!(details.genres, ["Mystery"]);
     assert!(details.summary.contains("lighthouse"));
     assert_eq!(details.flow, Some(Flow::RightToLeft));
     let numbers = details
@@ -128,12 +134,18 @@ fn copy(account: &Account) -> TestResult {
 /// The first series with books, below as many others as there are.
 fn first_series(shelf: &dyn Shelf) -> Result<Details, Box<dyn std::error::Error>> {
     for library in shelf.libraries()? {
-        let mut within = library.id;
+        let mut within = library;
         while let Some(series) = shelf.all(Some(&within), 0)?.series.into_iter().next() {
             match shelf.open(&series.key.id)? {
                 Inside::Books(details) if details.books.is_empty() => break,
                 Inside::Books(details) => return Ok(details),
-                Inside::Series(_) => within = series.key.id,
+                Inside::Series(_) => {
+                    within = Category {
+                        kind: CategoryKind::Library,
+                        id: series.key.id,
+                        name: series.title,
+                    };
+                }
             }
         }
     }

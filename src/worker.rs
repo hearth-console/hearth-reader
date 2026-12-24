@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use jiff::Zoned;
 use tracing::warn;
+use uuid::Uuid;
 
 use crate::copier::{Copier, Step};
 use crate::copies::Copies;
@@ -17,12 +19,18 @@ use crate::marks::{Marks, Owed};
 use crate::notes::Notes;
 use crate::reading::Habit;
 use crate::server::{self, Account};
-use crate::shelf::{self, Book, Inside, Pages, Progress, ShelfId};
+use crate::shelf::{self, Book, Category, Inside, Pages, Part, Progress, ShelfId};
 use crate::shelves::Shelves;
 use crate::state::{DRIVES, HomeRows, News, Order, Preferences, Request};
 
 /// How many orders are performed at once.
 const WORKERS: usize = 3;
+
+/// How many genres have a row on the home screen, and how many are asked for: one
+/// with fewer series is not worth its place.
+const MOST_GENRES: usize = 5;
+const MOST_GENRES_ASKED: usize = 12;
+const FEWEST_OF_GENRE: usize = 4;
 
 const ACCOUNT: &str = "account.json";
 const PREFERENCES: &str = "preferences.json";
@@ -205,17 +213,32 @@ impl Desk {
             }
             Order::Part {
                 shelf: id,
-                library,
+                category,
                 part,
             } => {
-                let result = shelf(id).and_then(|it| it.all(library.as_deref(), part));
+                let result = shelf(id).and_then(|it| it.all(category.as_ref(), part));
                 News::Part {
                     shelf: id,
-                    library,
+                    category,
                     part,
                     result,
                 }
             }
+            Order::Genres(id) => match self.genres(id) {
+                Ok(genres) => News::Genres(id, genres),
+                Err(error) => {
+                    warn!(%error, "the genres of the server are not shown");
+                    return None;
+                }
+            },
+            Order::About(key) => match shelf(key.shelf).and_then(|it| it.open(&key.id)) {
+                Ok(Inside::Books(details)) => News::About(key, details.into()),
+                Ok(Inside::Series(_)) => return None,
+                Err(error) => {
+                    warn!(%error, "nothing more is told about a series");
+                    return None;
+                }
+            },
             Order::Search(words) => {
                 let (found, failure) = self.shelves.search(&words);
                 News::Search(words, found, failure)
@@ -319,7 +342,7 @@ impl Desk {
         let mut latest = Vec::new();
         let mut failure = None;
         for library in shelf.libraries()? {
-            match shelf.latest(Some(&library.id)) {
+            match shelf.latest(Some(&library)) {
                 Ok(series) => latest.push((Some(library), series)),
                 Err(error) => {
                     warn!(%error, "a library of the server is not shown");
@@ -337,6 +360,30 @@ impl Desk {
             Some(error) if latest.is_empty() => Err(error),
             _ => Ok(HomeRows { started, latest }),
         }
+    }
+
+    /// The series of some genres, which are others each day.
+    fn genres(&self, id: ShelfId) -> shelf::Result<Vec<(Category, Part)>> {
+        let shelf = self.shelves.of(id)?;
+        let day = Zoned::now().date();
+        let mut genres = shelf.genres()?;
+        genres.sort_by_cached_key(|genre| {
+            Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("{day} {}", genre.id).as_bytes(),
+            )
+        });
+        let mut rows = Vec::new();
+        for genre in genres.into_iter().take(MOST_GENRES_ASKED) {
+            let part = shelf.latest(Some(&genre))?;
+            if part.series.len() >= FEWEST_OF_GENRE {
+                rows.push((genre, part));
+            }
+            if rows.len() == MOST_GENRES {
+                break;
+            }
+        }
+        Ok(rows)
     }
 
     fn sign_out(&self) -> shelf::Result<()> {

@@ -11,8 +11,8 @@ use ureq::http::header::AUTHORIZATION;
 use super::{Error, NAME, Result, Site, answered, probe, read};
 use crate::naming::Name;
 use crate::shelf::{
-    self, Book, Cover, Details, Flow, Key, Library, Pages, Part, Progress, Series, Shelf, ShelfId,
-    Size,
+    self, Book, Category, CategoryKind, Cover, Details, Flow, Key, Pages, Part, Progress, Series,
+    Shelf, ShelfId, Size,
 };
 
 /// How many books or series a row of the home screen shows at most.
@@ -85,6 +85,7 @@ struct SeriesMetadata {
     title: String,
     summary: String,
     reading_direction: String,
+    genres: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +229,25 @@ fn is(field: &str, value: &str) -> Value {
     json!({ field: { "operator": "is", "value": value } })
 }
 
+/// What leaves the series of a category alone.
+fn within(category: Option<&Category>) -> Value {
+    let Some(category) = category else {
+        return json!({});
+    };
+    let field = match category.kind {
+        CategoryKind::Library => "libraryId",
+        CategoryKind::Genre => "genre",
+    };
+    json!({ "condition": is(field, &category.id) })
+}
+
+/// The server keeps the genres in small letters.
+fn named(genre: &str) -> String {
+    let mut letters = genre.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
 fn flow(direction: &str) -> Option<Flow> {
     match direction {
         "LEFT_TO_RIGHT" => Some(Flow::LeftToRight),
@@ -238,12 +258,26 @@ fn flow(direction: &str) -> Option<Flow> {
 }
 
 impl Shelf for Komga {
-    fn libraries(&self) -> shelf::Result<Vec<Library>> {
+    fn libraries(&self) -> shelf::Result<Vec<Category>> {
         let libraries: Vec<LibraryDto> = self.site.get("api/v1/libraries", &[])?;
         let libraries = libraries.into_iter();
         Ok(libraries
-            .map(|LibraryDto { id, name }| Library { id, name })
+            .map(|LibraryDto { id, name }| Category {
+                kind: CategoryKind::Library,
+                id,
+                name,
+            })
             .collect())
+    }
+
+    fn genres(&self) -> shelf::Result<Vec<Category>> {
+        let genres: Vec<String> = self.site.get("api/v1/genres", &[])?;
+        let genres = genres.into_iter().map(|id| Category {
+            kind: CategoryKind::Genre,
+            name: named(&id),
+            id,
+        });
+        Ok(genres.collect())
     }
 
     fn started(&self) -> shelf::Result<Vec<Book>> {
@@ -257,25 +291,18 @@ impl Shelf for Komga {
         Ok(books)
     }
 
-    fn latest(&self, library: Option<&str>) -> shelf::Result<Part> {
-        let mut query = vec![("size", ROW)];
-        query.extend(library.map(|library| ("library_id", library)));
-        let listed: Listed<SeriesDto> = self.site.get("api/v1/series/latest", &query)?;
-        Ok(self.part(listed))
+    fn latest(&self, category: Option<&Category>) -> shelf::Result<Part> {
+        let query = [("size", ROW), ("sort", "lastModified,desc")];
+        Ok(self.list_series(&query, &within(category))?)
     }
 
-    fn all(&self, library: Option<&str>, part: usize) -> shelf::Result<Part> {
-        let part = part.to_string();
-        let search = library.map_or_else(
-            || json!({}),
-            |library| json!({ "condition": is("libraryId", library) }),
-        );
+    fn all(&self, category: Option<&Category>, part: usize) -> shelf::Result<Part> {
         let query = [
             ("size", PART),
-            ("page", &*part),
+            ("page", &*part.to_string()),
             ("sort", "metadata.titleSort,asc"),
         ];
-        Ok(self.list_series(&query, &search)?)
+        Ok(self.list_series(&query, &within(category))?)
     }
 
     fn search(&self, words: &str) -> shelf::Result<Vec<Series>> {
@@ -297,8 +324,9 @@ impl Shelf for Komga {
             series.metadata.summary.clone()
         };
         Ok(Details {
-            authors: shelf::authors(authors.map(|author| author.name.clone())),
+            authors: shelf::once_each(authors.map(|author| author.name.clone())),
             summary,
+            genres: series.metadata.genres.iter().map(|it| named(it)).collect(),
             flow: flow(&series.metadata.reading_direction),
             series: self.series(series),
             books: self.books(listed),

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::copies::Copies;
 use crate::server;
 use crate::shelf::{
-    Book, Cover, Details, Error, Inside, Library, Pages, Part, Progress, Result, Series, Shelf,
+    Book, Category, Cover, Details, Error, Inside, Pages, Part, Progress, Result, Series, Shelf,
 };
 
 /// How long a server that did not answer is not asked for what is here: the
@@ -57,20 +57,24 @@ impl Backed {
 }
 
 impl Shelf for Backed {
-    fn libraries(&self) -> Result<Vec<Library>> {
+    fn libraries(&self) -> Result<Vec<Category>> {
         self.server.libraries()
+    }
+
+    fn genres(&self) -> Result<Vec<Category>> {
+        self.server.genres()
     }
 
     fn started(&self) -> Result<Vec<Book>> {
         self.server.started()
     }
 
-    fn latest(&self, library: Option<&str>) -> Result<Part> {
-        self.server.latest(library)
+    fn latest(&self, category: Option<&Category>) -> Result<Part> {
+        self.server.latest(category)
     }
 
-    fn all(&self, library: Option<&str>, part: usize) -> Result<Part> {
-        self.server.all(library, part)
+    fn all(&self, category: Option<&Category>, part: usize) -> Result<Part> {
+        self.server.all(category, part)
     }
 
     fn search(&self, words: &str) -> Result<Vec<Series>> {

@@ -7,7 +7,7 @@ Rectangle {
     id: root
 
     required property Metrics metrics
-    // Of ReaderIcons, or else of Icons.
+    // Of ReaderIcons, or else of Icons; empty for a name alone.
     required property string icon
     property alias text: label.text
     required property bool focused
@@ -40,6 +40,7 @@ Rectangle {
 
         PathShape {
             anchors.verticalCenter: parent.verticalCenter
+            visible: root.icon !== ""
             path: ReaderIcons.path(root.icon) || Icons.path(root.icon)
             drawingSize: Icons.viewBoxSize
             size: root.metrics.chevronSize

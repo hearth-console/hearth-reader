@@ -28,7 +28,7 @@ ABOUT_MANGA = """<?xml version="1.0"?>
 <ComicInfo>
   <Series>Harbour</Series><Number>{number}</Number><Volume>{number}</Volume>
   <Writer>Ada Writer</Writer><Summary>A lighthouse and its keeper.</Summary>
-  <Manga>YesAndRightToLeft</Manga>
+  <Genre>Mystery</Genre><Manga>YesAndRightToLeft</Manga>
 </ComicInfo>"""
 # How Kavita calls them, each with the only sources of metadata it accepts.
 COMIC = {"type": 1, "metadataProvider": 2}

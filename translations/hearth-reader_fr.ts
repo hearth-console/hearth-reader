@@ -79,6 +79,17 @@
     </message>
 </context>
 <context>
+    <name>FeaturedInfo</name>
+    <message numerus="yes">
+        <source>%n book(s)</source>
+        <extracomment>How many books a series has.</extracomment>
+        <translation>
+            <numerusform>%n livre</numerusform>
+            <numerusform>%n livres</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>GridPage</name>
     <message>
         <source>“%1”</source>
@@ -99,6 +110,14 @@
     </message>
 </context>
 <context>
+    <name>HomeTop</name>
+    <message>
+        <source>USB drive</source>
+        <extracomment>All the comics of a drive plugged into the console.</extracomment>
+        <translation>Clé USB</translation>
+    </message>
+</context>
+<context>
     <name>HomeView</name>
     <message>
         <source>Continue reading</source>
@@ -106,21 +125,7 @@
         <translation>Reprendre la lecture</translation>
     </message>
     <message>
-        <source>On the USB drive</source>
-        <extracomment>Comics of a drive plugged into the console.</extracomment>
-        <translation>Sur la clé USB</translation>
-    </message>
-    <message>
-        <source>Search</source>
-        <translation>Rechercher</translation>
-    </message>
-    <message>
-        <source>Settings</source>
-        <translation>Paramètres</translation>
-    </message>
-    <message>
         <source>Quit</source>
-        <extracomment>Closes the application.</extracomment>
         <translation>Quitter</translation>
     </message>
     <message>
@@ -136,6 +141,11 @@
         <source>On this device</source>
         <extracomment>Comics of a server that can be read without it.</extracomment>
         <translation>Sur cet appareil</translation>
+    </message>
+    <message>
+        <source>New in %1</source>
+        <extracomment>The last comics of a library of the server. %1 is its name.</extracomment>
+        <translation>Nouveautés&#xa0;: %1</translation>
     </message>
 </context>
 <context>
@@ -521,6 +531,11 @@
     <message>
         <source>Something went wrong with your comics.</source>
         <translation>Un problème est survenu avec vos BD.</translation>
+    </message>
+    <message>
+        <source>On the USB drive</source>
+        <extracomment>Comics of a drive plugged into the console.</extracomment>
+        <translation>Sur la clé USB</translation>
     </message>
 </context>
 </TS>

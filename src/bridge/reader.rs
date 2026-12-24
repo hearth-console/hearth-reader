@@ -118,6 +118,7 @@ pub mod ffi {
         #[qproperty(i32, edition, READ = edition, NOTIFY = changed)]
         /// What each page draws, as `src/bridge/view.rs` describes it.
         #[qproperty(QMap_QString_QVariant, home, READ = home, NOTIFY = changed)]
+        #[qproperty(QMap_QString_QVariant, featured, READ = featured, NOTIFY = changed)]
         #[qproperty(QMap_QString_QVariant, grid, READ = grid, NOTIFY = changed)]
         #[qproperty(QMap_QString_QVariant, series, READ = series, NOTIFY = changed)]
         #[qproperty(QMap_QString_QVariant, reading, READ = reading, NOTIFY = changed)]
@@ -143,6 +144,7 @@ pub mod ffi {
         fn opening(self: &Reader) -> bool;
         fn edition(self: &Reader) -> i32;
         fn home(self: &Reader) -> QMap_QString_QVariant;
+        fn featured(self: &Reader) -> QMap_QString_QVariant;
         fn grid(self: &Reader) -> QMap_QString_QVariant;
         fn series(self: &Reader) -> QMap_QString_QVariant;
         fn reading(self: &Reader) -> QMap_QString_QVariant;
@@ -154,6 +156,9 @@ pub mod ffi {
         fn ticking(self: &Reader) -> bool;
 
         // Each thing of a list, by its index.
+        #[qinvokable]
+        #[cxx_name = "homeTopAt"]
+        fn home_top_at(self: &Reader, top: i32) -> QMap_QString_QVariant;
         #[qinvokable]
         #[cxx_name = "homeRowAt"]
         fn home_row_at(self: &Reader, row: i32) -> QMap_QString_QVariant;
@@ -254,10 +259,9 @@ pub mod ffi {
         #[cxx_name = "setColumns"]
         fn set_columns(self: Pin<&mut Reader>, columns: i32);
 
-        /// The same for the series of the drives, on the home screen.
+        /// The focus has not moved for a while.
         #[qinvokable]
-        #[cxx_name = "setColumnsAtHome"]
-        fn set_columns_at_home(self: Pin<&mut Reader>, columns: i32);
+        fn rest(self: Pin<&mut Reader>);
 
         #[qsignal]
         fn changed(self: Pin<&mut Reader>);
@@ -368,6 +372,10 @@ impl Reader {
         view::home(self.state()).0
     }
 
+    pub fn featured(&self) -> Object {
+        view::featured(self.state()).0
+    }
+
     pub fn grid(&self) -> Object {
         view::grid(self.state()).0
     }
@@ -398,6 +406,10 @@ impl Reader {
 
     pub fn ticking(&self) -> bool {
         self.ticking
+    }
+
+    pub fn home_top_at(&self, top: i32) -> Object {
+        view::home_top(self.state(), index(top)).0
     }
 
     pub fn home_row_at(&self, row: i32) -> Object {
@@ -578,8 +590,8 @@ impl Reader {
         reader.table.state.set_columns(index(columns));
     }
 
-    pub fn set_columns_at_home(self: Pin<&mut Self>, columns: i32) {
-        self.adapt(|state| state.set_columns_at_home(index(columns)));
+    pub fn rest(self: Pin<&mut Self>) {
+        self.adapt(State::rest);
     }
 
     fn touch_pages(self: Pin<&mut Self>, act: impl FnOnce(&mut Reading)) {

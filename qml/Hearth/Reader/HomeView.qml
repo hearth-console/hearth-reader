@@ -4,7 +4,7 @@ import QtQuick
 import Hearth.Design
 import Hearth.Reader
 
-// What there is to read, by rows.
+// What there is to read: the series that has the focus, and the rows below.
 Item {
     id: root
 
@@ -13,10 +13,10 @@ Item {
     required property bool covered
 
     readonly property var view: reader.home
+    readonly property var featured: reader.featured
     readonly property bool focused: !covered && !reader.touch
     readonly property real cardWidth: 184 * metrics.unit
-    // The series of the drives fill the width, as in a library.
-    readonly property real gridCardWidth: metrics.libraryTileWidth(width)
+    readonly property real rowsTop: 520 * metrics.unit
 
     function heading(row: var): string {
         switch (row.about) {
@@ -24,61 +24,55 @@ Item {
             //: Comics that the reader has not finished.
             return qsTr("Continue reading");
         case "drives":
-            //: Comics of a drive plugged into the console.
-            return row.isFirst ? qsTr("On the USB drive") : "";
+            return Words.onDrives();
         case "copies":
             //: Comics of a server that can be read without it.
             return qsTr("On this device");
         case "library":
+            //: The last comics of a library of the server. %1 is its name.
+            return qsTr("New in %1").arg(row.name);
+        case "genre":
             return row.name;
         default:
             return "";
         }
     }
 
-    UiText {
+    onFeaturedChanged: resting.restart()
+
+    Timer {
+        id: resting
+
+        interval: Tokens.durationSlow
+        onTriggered: root.reader.rest()
+    }
+
+    Backdrop {
+        anchors.fill: parent
+        metrics: root.metrics
+        address: root.featured.cover ?? ""
+        darkFrom: root.rowsTop + root.metrics.space7
+    }
+
+    HomeTop {
+        id: top
+
+        width: parent.width
+        y: root.metrics.marginTop
+        reader: root.reader
+        metrics: root.metrics
+        focused: root.focused && root.view.row < 0
+    }
+
+    FeaturedInfo {
         x: root.metrics.marginX
-        y: root.metrics.marginTop
-        height: buttons.height
+        anchors.top: top.bottom
+        anchors.topMargin: root.metrics.space4
+        anchors.bottom: rows.top
+        anchors.bottomMargin: root.metrics.space3
+        width: Math.min(1100 * root.metrics.unit, root.width - 2 * root.metrics.marginX)
+        featured: root.featured
         metrics: root.metrics
-        textStyle: UiText.Title
-        text: "Hearth Reader"
-    }
-
-    Row {
-        id: buttons
-
-        anchors.right: parent.right
-        anchors.rightMargin: root.metrics.marginX
-        y: root.metrics.marginTop
-        spacing: root.metrics.space3
-
-        Button {
-            place: 0
-            icon: "magnifying-glass"
-            text: qsTr("Search")
-        }
-
-        Button {
-            place: 1
-            icon: "gear-six"
-            text: qsTr("Settings")
-        }
-
-        Button {
-            place: 2
-            icon: "sign-out"
-            //: Closes the application.
-            text: qsTr("Quit")
-        }
-    }
-
-    component Button: IconPill {
-        required property int place
-
-        metrics: root.metrics
-        focused: root.focused && root.view.row < 0 && root.view.top === place
-        onChosen: root.reader.choose(0, place)
     }
 
     Waiting {
@@ -91,7 +85,7 @@ Item {
         id: rows
 
         anchors.fill: parent
-        anchors.topMargin: root.metrics.contentTop
+        anchors.topMargin: root.rowsTop
         clip: true
         spacing: root.metrics.space4
         bottomMargin: root.metrics.space7 + root.metrics.space6
@@ -101,10 +95,12 @@ Item {
         onModelChanged: currentIndex = Qt.binding(() => Math.max(0, root.view.row))
         highlightRangeMode: ListView.ApplyRange
         preferredHighlightBegin: 0
-        preferredHighlightEnd: height * 0.6
+        preferredHighlightEnd: Math.min(height, 400 * root.metrics.unit)
         highlightMoveDuration: Tokens.durationSlow
         highlightMoveVelocity: -1
         boundsBehavior: Flickable.StopAtBounds
+        // A finger leaves no row cut at the top.
+        snapMode: ListView.SnapToItem
 
         delegate: Loader {
             id: line
@@ -113,8 +109,6 @@ Item {
 
             readonly property var row: root.reader.edition, root.view, root.reader.homeRowAt(index)
             readonly property bool current: root.focused && index === root.view.row
-            readonly property bool inGrid: row.about === "drives"
-            readonly property real cardWidth: inGrid ? root.gridCardWidth : root.cardWidth
 
             width: rows.width
             sourceComponent: row.about === "notice" ? notice : cards
@@ -135,7 +129,6 @@ Item {
 
                 Column {
                     UiText {
-                        visible: text !== ""
                         leftPadding: root.metrics.marginX
                         bottomPadding: root.metrics.space3
                         topPadding: root.metrics.space3
@@ -145,13 +138,10 @@ Item {
                     }
 
                     ListView {
-                        id: shelf
-
                         width: line.width
-                        height: line.cardWidth * 1.42 + root.metrics.space3 + 2 * root.metrics.captionLine
+                        height: root.cardWidth * 1.42 + root.metrics.space3 + 2 * root.metrics.captionLine
                         orientation: ListView.Horizontal
-                        spacing: line.inGrid ? root.metrics.libraryGap : root.metrics.homeTileGap
-                        interactive: !line.inGrid
+                        spacing: root.metrics.homeTileGap
                         leftMargin: root.metrics.marginX
                         rightMargin: root.metrics.marginX
                         model: line.row.count ?? 0
@@ -159,7 +149,7 @@ Item {
                         onModelChanged: currentIndex = Qt.binding(() => line.row.column ?? 0)
                         highlightRangeMode: ListView.ApplyRange
                         // The card before the one that has the focus stays in sight.
-                        preferredHighlightBegin: root.metrics.marginX + line.cardWidth + spacing
+                        preferredHighlightBegin: root.metrics.marginX + root.cardWidth + spacing
                         preferredHighlightEnd: width - root.metrics.marginX
                         highlightMoveDuration: Tokens.durationSlow
                         highlightMoveVelocity: -1
@@ -170,7 +160,7 @@ Item {
 
                             readonly property bool started: line.row.about === "started"
 
-                            width: line.cardWidth
+                            width: root.cardWidth
                             metrics: root.metrics
                             card: root.reader.edition, root.reader.homeCardAt(line.index, index)
                             focused: line.current && index === line.row.column

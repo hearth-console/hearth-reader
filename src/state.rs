@@ -14,11 +14,12 @@ use crate::copies::{Copied, Copy};
 use crate::reading::{Beside, Control, Habit, Reading, Wish};
 use crate::server::{self, Account, Found, Password};
 use crate::shelf::{
-    self, Book, Details, Inside, Library, Pages, Part, Progress, Series, ShelfId, Size,
+    self, Book, Category, CategoryKind, Details, Inside, Pages, Part, Progress, Series, ShelfId,
+    Size,
 };
 
 use home::notice;
-pub use home::{Home, Notice, Row, Top};
+pub use home::{About, Featured, Home, Notice, Row, Top};
 pub use typing::{Asking, Question, Trouble};
 
 /// The shelf of the drives, which is always there.
@@ -44,9 +45,13 @@ pub type Request = u64;
 pub enum Order {
     /// The rows of the home screen that come from this shelf.
     Home(Request, ShelfId),
+    /// The rows of the genres of a server, which come after the others.
+    Genres(ShelfId),
+    /// What the home screen tells of a series.
+    About(shelf::Key),
     Part {
         shelf: ShelfId,
-        library: Option<String>,
+        category: Option<Category>,
         part: usize,
     },
     Search(String),
@@ -92,9 +97,11 @@ pub enum News {
     /// A drive came or went.
     Drives,
     Home(Request, ShelfId, shelf::Result<HomeRows>),
+    Genres(ShelfId, Vec<(Category, Part)>),
+    About(shelf::Key, About),
     Part {
         shelf: ShelfId,
-        library: Option<String>,
+        category: Option<Category>,
         part: usize,
         result: shelf::Result<Part>,
     },
@@ -118,7 +125,7 @@ pub enum News {
 #[derive(Debug, Clone, Default)]
 pub struct HomeRows {
     pub started: Vec<Book>,
-    pub latest: Vec<(Option<Library>, Part)>,
+    pub latest: Vec<(Option<Category>, Part)>,
 }
 
 /// What the reader chose for all the books.
@@ -140,7 +147,8 @@ pub enum Sign {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subject {
-    Library(ShelfId, Library),
+    /// All that a shelf has, or one of its categories.
+    Category(ShelfId, Option<Category>),
     Search(String),
 }
 
@@ -274,6 +282,7 @@ impl State {
             edition: 0,
         };
         state.load_home();
+        state.home.arrange(&state.shelves());
         state
     }
 
@@ -392,10 +401,10 @@ impl State {
             News::Home(request, shelf, brought) => self.learn_home(request, shelf, brought),
             News::Part {
                 shelf,
-                library,
+                category,
                 part,
                 result,
-            } => self.learn_part(shelf, library, part, result),
+            } => self.learn_part(Subject::Category(shelf, category), part, result),
             News::Search(words, found, failure) => {
                 if let Some(grid) = self.grids.last_mut()
                     && grid.subject == Subject::Search(words)
@@ -404,6 +413,15 @@ impl State {
                     grid.series = found;
                     grid.trouble = failure.as_ref().map(notice);
                 }
+            }
+            News::Genres(shelf, genres) => {
+                if self.is_server(shelf) {
+                    self.home.genres = Some(genres);
+                    self.home.arrange(&self.shelves());
+                }
+            }
+            News::About(series, about) => {
+                self.home.known.insert(series, about);
             }
             News::Details(request, details) => self.learn_details(request, details),
             News::Pages(request, key, pages) => self.learn_pages(request, &key, pages),
@@ -438,6 +456,17 @@ impl State {
         self.obey_reading();
     }
 
+    /// The focus rests where it is on the home screen: there is time to tell more
+    /// about it.
+    pub fn rest(&mut self) {
+        if let Some(featured) = self.home.featured()
+            && self.home.about(featured.series()).is_none()
+        {
+            let series = featured.series().clone();
+            self.orders.push(Order::About(series));
+        }
+    }
+
     fn learn_home(&mut self, request: Request, shelf: ShelfId, brought: shelf::Result<HomeRows>) {
         if self.home.awaited.get(&shelf) != Some(&request) {
             return;
@@ -446,6 +475,9 @@ impl State {
         let trouble = match brought {
             Ok(rows) => {
                 self.home.brought.insert(shelf, rows);
+                if shelf != DRIVES && self.home.genres.is_none() {
+                    self.orders.push(Order::Genres(shelf));
+                }
                 None
             }
             // What it brought before is still there to see.
@@ -457,19 +489,10 @@ impl State {
         self.home.arrange(&self.shelves());
     }
 
-    fn learn_part(
-        &mut self,
-        shelf: ShelfId,
-        library: Option<String>,
-        part: usize,
-        result: shelf::Result<Part>,
-    ) {
+    fn learn_part(&mut self, subject: Subject, part: usize, result: shelf::Result<Part>) {
         // One that is under others is seen again.
-        let awaits = |grid: &&mut Grid| {
-            let is_same = matches!(&grid.subject, Subject::Library(of, Library { id, .. })
-                if *of == shelf && Some(id) == library.as_ref());
-            is_same && grid.waiting && part == grid.parts
-        };
+        let awaits =
+            |grid: &&mut Grid| grid.subject == subject && grid.waiting && part == grid.parts;
         let Some(grid) = self.grids.iter_mut().find(awaits) else {
             return;
         };
@@ -479,10 +502,12 @@ impl State {
                 // A server that has nothing more to say may not say so.
                 grid.waiting = listed.more && !listed.series.is_empty();
                 grid.series.extend(listed.series);
-                if grid.waiting {
+                if grid.waiting
+                    && let Subject::Category(shelf, category) = subject
+                {
                     self.orders.push(Order::Part {
                         shelf,
-                        library,
+                        category,
                         part: grid.parts,
                     });
                 }
@@ -504,9 +529,10 @@ impl State {
             Ok(Inside::Series(name))
                 if page.details.is_none() && self.opening.is_none() && self.reading.is_none() =>
             {
-                let id = page.series.key.id.clone();
+                let shelf::Key { shelf, id } = page.series.key.clone();
+                let kind = CategoryKind::Library;
                 self.go_back();
-                self.open_library(Library { id, name });
+                self.open_category(shelf, Some(Category { kind, id, name }));
             }
             Ok(Inside::Books(details)) => {
                 // The focus stays on its book, whatever comes around it.
@@ -615,6 +641,7 @@ impl State {
             self.home.awaited.remove(&shelf);
         }
         self.home.trouble = None;
+        self.home.genres = None;
         self.home.copied = Copied::default();
     }
 
@@ -673,16 +700,6 @@ impl State {
         self.columns = columns.max(1);
     }
 
-    /// The same for the series of the drives, on the home screen.
-    pub fn set_columns_at_home(&mut self, columns: usize) {
-        let columns = columns.max(1);
-        if self.home.across != columns {
-            self.home.across = columns;
-            self.home.arrange(&self.shelves());
-            self.edition = self.edition.wrapping_add(1);
-        }
-    }
-
     /// Does something with the pages, if a book is read and nothing is over it.
     pub fn with_reading(&mut self, act: impl FnOnce(&mut Reading)) {
         if self.dialog.is_none()
@@ -711,7 +728,7 @@ impl State {
             Page::Home => {
                 let home = &mut self.home;
                 match row.checked_sub(1) {
-                    None if column < Top::ALL.len() => (home.row, home.top) = (None, column),
+                    None if column < home.tops.len() => (home.row, home.top) = (None, column),
                     Some(row) if home.rows.get(row).is_some_and(|it| column < it.len()) => {
                         home.row = Some(row);
                         home.columns[row] = column;
@@ -890,10 +907,11 @@ impl State {
 
     fn press_home(&mut self, button: Button) {
         let home = &mut self.home;
+        home.is_moved = true;
         let Some(row) = home.row else {
             match button {
                 Button::Left if home.top > 0 => home.top -= 1,
-                Button::Right if home.top + 1 < Top::ALL.len() => home.top += 1,
+                Button::Right if home.top + 1 < home.tops.len() => home.top += 1,
                 Button::Down if !home.rows.is_empty() => home.row = Some(0),
                 Button::Confirm => self.press_top(),
                 Button::Back => self.ask(Dialog::Quit),
@@ -904,11 +922,11 @@ impl State {
         let column = home.columns[row];
         match button {
             Button::Up if row == 0 => home.row = None,
-            Button::Up => home.go_to(row - 1),
-            Button::Down if row + 1 < home.rows.len() => home.go_to(row + 1),
-            Button::Previous if row > 0 => home.go_to(row.saturating_sub(LEAP)),
+            Button::Up => home.row = Some(row - 1),
+            Button::Down if row + 1 < home.rows.len() => home.row = Some(row + 1),
+            Button::Previous if row > 0 => home.row = Some(row.saturating_sub(LEAP)),
             Button::Next if row + 1 < home.rows.len() => {
-                home.go_to((row + LEAP).min(home.rows.len() - 1));
+                home.row = Some((row + LEAP).min(home.rows.len() - 1));
             }
             Button::Left if column > 0 => home.columns[row] -= 1,
             Button::Right if column + 1 < home.rows[row].len() => home.columns[row] += 1,
@@ -919,7 +937,8 @@ impl State {
     }
 
     fn press_top(&mut self) {
-        match Top::ALL[self.home.top] {
+        match self.home.tops[self.home.top].clone() {
+            Top::Category(shelf, category) => self.open_category(shelf, category),
             Top::Search => self.ask_text(Question::Search),
             Top::Settings => {
                 self.setting = 0;
@@ -941,22 +960,18 @@ impl State {
                 });
                 self.open(book);
             }
-            Row::Drives(_, series) => {
-                let series = series[column].clone();
-                self.open_series(series);
-            }
             Row::Copies(series) => {
                 let series = series[column].clone();
                 self.open_series(series);
             }
-            Row::Latest(library, part) => match part.series.get(column) {
+            Row::Latest(shelf, category, part) => match part.series.get(column) {
                 Some(series) => {
                     let series = series.clone();
                     self.open_series(series);
                 }
                 None => {
-                    let library = library.clone();
-                    self.open_library(library);
+                    let (shelf, category) = (*shelf, category.clone());
+                    self.open_category(shelf, category);
                 }
             },
             Row::Notice(Notice::Link | Notice::SignInAgain) => self.ask_text(Question::Address),
@@ -969,16 +984,13 @@ impl State {
         }
     }
 
-    fn open_library(&mut self, library: Library) {
-        let Some((shelf, _)) = self.server else {
-            return;
-        };
+    fn open_category(&mut self, shelf: ShelfId, category: Option<Category>) {
         self.orders.push(Order::Part {
             shelf,
-            library: Some(library.id.clone()),
+            category: category.clone(),
             part: 0,
         });
-        self.open_grid(Subject::Library(shelf, library));
+        self.open_grid(Subject::Category(shelf, category));
     }
 
     fn open_grid(&mut self, subject: Subject) {

@@ -25,6 +25,7 @@ const LARGEST_FILE: u64 = 256 << 20;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct About {
     pub authors: Vec<String>,
+    pub genres: Vec<String>,
     pub summary: String,
     pub flow: Option<Flow>,
 }
@@ -205,7 +206,11 @@ fn about(xml: &[u8]) -> About {
                 match within.as_str() {
                     "Writer" | "Penciller" => {
                         let names = value.split(',').map(|name| name.trim().to_owned());
-                        about.authors = shelf::authors(about.authors.into_iter().chain(names));
+                        about.authors = shelf::once_each(about.authors.into_iter().chain(names));
+                    }
+                    "Genre" => {
+                        let names = value.split(',').map(|name| name.trim().to_owned());
+                        about.genres = shelf::once_each(names);
                     }
                     "Summary" => about.summary = value.to_owned(),
                     "Manga" => {
@@ -234,9 +239,10 @@ mod tests {
     fn a_book_tells_about_itself() {
         let xml = b"<?xml version=\"1.0\"?><ComicInfo><Writer>Ada, Bo</Writer>\
             <Penciller>Bo</Penciller><Summary>Cats &amp; witches</Summary>\
-            <Manga>YesAndRightToLeft</Manga><Pages><Page Image=\"0\"/></Pages></ComicInfo>";
+            <Genre>Magic, Comedy</Genre><Manga>YesAndRightToLeft</Manga><Pages><Page Image=\"0\"/></Pages></ComicInfo>";
         let expected = About {
             authors: vec!["Ada".to_owned(), "Bo".to_owned()],
+            genres: vec!["Magic".to_owned(), "Comedy".to_owned()],
             summary: "Cats & witches".to_owned(),
             flow: Some(Flow::RightToLeft),
         };

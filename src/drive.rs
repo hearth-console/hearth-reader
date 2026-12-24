@@ -17,12 +17,14 @@ use crate::mounts::Mounts;
 use crate::naming::{self, Name};
 use crate::notes::Notes;
 use crate::shelf::{
-    self, Book, Cover, Details, Error, Key, Library, Pages, Part, Progress, Result, Series, Shelf,
+    self, Book, Category, Cover, Details, Error, Key, Pages, Part, Progress, Result, Series, Shelf,
     ShelfId,
 };
 
 /// How far below the drive a book may be.
 const DEEPEST: usize = 8;
+/// How many series the home screen shows at most.
+const ROW: usize = 20;
 
 /// A directory with books, or a single one.
 #[derive(Debug, Clone)]
@@ -314,7 +316,7 @@ fn title_of(path: &Path) -> String {
 }
 
 impl Shelf for Drives {
-    fn libraries(&self) -> Result<Vec<Library>> {
+    fn libraries(&self) -> Result<Vec<Category>> {
         Ok(Vec::new())
     }
 
@@ -323,6 +325,7 @@ impl Shelf for Drives {
         let all = folders.iter().map(|(id, folder)| Details {
             series: self.series(id, folder),
             authors: Vec::new(),
+            genres: Vec::new(),
             summary: String::new(),
             flow: None,
             books: self.books(id, folder),
@@ -330,11 +333,14 @@ impl Shelf for Drives {
         Ok(shelf::started(all))
     }
 
-    fn latest(&self, _: Option<&str>) -> Result<Part> {
-        self.all(None, 0)
+    fn latest(&self, _: Option<&Category>) -> Result<Part> {
+        let mut part = self.all(None, 0)?;
+        part.more = part.series.len() > ROW;
+        part.series.truncate(ROW);
+        Ok(part)
     }
 
-    fn all(&self, _: Option<&str>, _: usize) -> Result<Part> {
+    fn all(&self, _: Option<&Category>, _: usize) -> Result<Part> {
         Ok(Part {
             series: self.all_series(),
             more: false,
@@ -358,6 +364,7 @@ impl Shelf for Drives {
         Ok(Details {
             series: self.series(id, folder),
             authors: about.authors,
+            genres: about.genres,
             summary: about.summary,
             flow: about.flow,
             books: self.books(id, folder),

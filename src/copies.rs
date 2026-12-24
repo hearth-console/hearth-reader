@@ -68,6 +68,7 @@ struct Kept {
 struct KeptSeries {
     title: String,
     authors: Vec<String>,
+    genres: Vec<String>,
     summary: String,
     flow: Option<Flow>,
     /// In the order in which they are read.
@@ -222,6 +223,7 @@ impl Copies {
         let series = KeptSeries {
             title: details.series.title.clone(),
             authors: details.authors.clone(),
+            genres: details.genres.clone(),
             summary: details.summary.clone(),
             flow: details.flow,
             books: wanted,
@@ -443,6 +445,7 @@ impl Copies {
                 unread: Some(unread),
             },
             authors: series.authors.clone(),
+            genres: series.genres.clone(),
             summary: series.summary.clone(),
             flow: series.flow,
             books,

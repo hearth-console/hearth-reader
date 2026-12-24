@@ -232,7 +232,7 @@ impl Feed {
     /// The names of those who made its books.
     pub fn authors(&self) -> Vec<String> {
         let entries = self.entries.iter();
-        shelf::authors(entries.flat_map(|entry| entry.authors.iter().cloned()))
+        shelf::once_each(entries.flat_map(|entry| entry.authors.iter().cloned()))
     }
 }
 

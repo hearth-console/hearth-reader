@@ -1,11 +1,11 @@
 //! What the reader types: the way to a server, or what to look for.
 
 use hearth_design::text_entry::{
-    Button as Key, Charset, Input, Kind, Limit, Reply, Request, TextEntry,
+    self, Button as Key, Charset, Input, Kind, Limit, Reply, TextEntry,
 };
 
-use super::{Order, Page, Sign, State, Subject};
-use crate::server::{self, Account, Found};
+use super::{Order, Page, Request, Sign, State, Subject};
+use crate::server::{self, Account, Found, Password};
 use crate::shelf::ShelfId;
 
 /// Longer than any address, name, password or title, in characters.
@@ -48,8 +48,8 @@ impl From<&server::Error> for Trouble {
 pub struct Asking {
     pub question: Question,
     pub entry: TextEntry,
-    /// The server is to answer.
-    pub waiting: bool,
+    /// What the server is to answer.
+    request: Option<Request>,
     pub trouble: Option<Trouble>,
     found: Option<Found>,
     address: String,
@@ -57,6 +57,11 @@ pub struct Asking {
 }
 
 impl Asking {
+    /// Whether the server is to answer.
+    pub fn is_waiting(&self) -> bool {
+        self.request.is_some()
+    }
+
     /// The kind of the server that was found, if any.
     pub fn server(&self) -> Option<server::Kind> {
         self.found.as_ref().map(|found| found.kind)
@@ -64,14 +69,18 @@ impl Asking {
 }
 
 impl State {
-    pub(super) fn learn_found(&mut self, found: server::Result<Found>) {
-        let Some(asking) = &mut self.asking else {
+    /// What the reader types, if this answers their last question and they did
+    /// not give up.
+    fn answered(&mut self, request: Request) -> Option<&mut Asking> {
+        let asking = self.asking.as_mut()?;
+        asking.request.take_if(|awaited| *awaited == request)?;
+        Some(asking)
+    }
+
+    pub(super) fn learn_found(&mut self, request: Request, found: server::Result<Found>) {
+        let Some(asking) = self.answered(request) else {
             return;
         };
-        if !asking.waiting || asking.question != Question::Address {
-            return;
-        }
-        asking.waiting = false;
         match found {
             Ok(found) => {
                 asking.found = Some(found);
@@ -81,28 +90,31 @@ impl State {
         }
     }
 
-    pub(super) fn learn_account(&mut self, account: server::Result<(ShelfId, Account)>) {
+    pub(super) fn learn_account(&mut self, request: Request, account: server::Result<Account>) {
+        let Some(asking) = self.answered(request) else {
+            return;
+        };
         match account {
-            // The reader gave up in the meantime.
-            Ok(_) if !self.asking.as_ref().is_some_and(|asking| asking.waiting) => {
-                self.orders.push(Order::SignOut);
-            }
-            Ok((shelf, account)) => {
-                self.forget_server();
-                self.server = Some((shelf, account));
+            Ok(account) => {
                 self.asking = None;
                 self.pages = vec![Page::Home];
                 self.home.row = None;
-                self.load_home();
-                self.home.arrange(&self.shelves());
+                self.orders.push(Order::Link(account));
             }
-            Err(error) => {
-                if let Some(asking) = &mut self.asking {
-                    asking.waiting = false;
-                    asking.trouble = Some(Trouble::from(&error));
-                }
-            }
+            Err(error) => asking.trouble = Some(Trouble::from(&error)),
         }
+    }
+
+    pub(super) fn link(&mut self, shelf: ShelfId, account: Account) {
+        self.forget_server();
+        self.server = Some((shelf, account));
+        self.load_home();
+        self.home.arrange(&self.shelves());
+    }
+
+    fn next_request(&mut self) -> Request {
+        self.request += 1;
+        self.request
     }
 
     pub(super) fn ask_text(&mut self, question: Question) {
@@ -123,7 +135,7 @@ impl State {
             Question::Password => ("", Kind::Password, Charset::Any),
             Question::Search => ("", Kind::Text, Charset::Any),
         };
-        let request = Request {
+        let request = text_entry::Request {
             text: text.to_owned(),
             kind,
             min_chars: 1,
@@ -133,7 +145,7 @@ impl State {
         self.asking = Some(Asking {
             question,
             entry: TextEntry::new(request, self.preferences.arrangement),
-            waiting: false,
+            request: None,
             trouble: None,
             found,
             address,
@@ -149,10 +161,10 @@ impl State {
         let Some(asking) = &mut self.asking else {
             return;
         };
-        if asking.waiting && input != Input::Tick {
+        if asking.is_waiting() && input != Input::Tick {
             if matches!(input, Input::Pressed(Key::Back) | Input::Cancel) {
                 // Only the last choice is taken back.
-                asking.waiting = false;
+                asking.request = None;
             }
             return;
         }
@@ -187,6 +199,7 @@ impl State {
     }
 
     fn typed(&mut self, text: String) {
+        let request = self.next_request();
         let Some(asking) = &mut self.asking else {
             return;
         };
@@ -194,8 +207,11 @@ impl State {
         match asking.question {
             Question::Address => {
                 asking.address.clone_from(&text);
-                asking.waiting = true;
-                self.orders.push(Order::Find(text));
+                asking.request = Some(request);
+                self.orders.push(Order::Find {
+                    request,
+                    address: text,
+                });
             }
             Question::Name => {
                 asking.name = text;
@@ -203,11 +219,12 @@ impl State {
             }
             Question::Password => {
                 if let Some(found) = asking.found.clone() {
-                    asking.waiting = true;
+                    asking.request = Some(request);
                     self.orders.push(Order::SignIn {
+                        request,
                         found,
                         name: asking.name.clone(),
-                        password: text,
+                        password: Password(text),
                     });
                 }
             }

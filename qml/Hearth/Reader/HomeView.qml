@@ -15,6 +15,12 @@ Item {
     readonly property var view: reader.home
     readonly property bool focused: !covered && !reader.touch
     readonly property real cardWidth: 184 * metrics.unit
+    // The series of the drives fill the width, as in a library.
+    readonly property int across: metrics.libraryColumns(width)
+    readonly property real gridCardWidth: metrics.libraryTileWidth(width)
+
+    onAcrossChanged: reader.setColumnsAtHome(across)
+    Component.onCompleted: reader.setColumnsAtHome(across)
 
     function heading(row: var): string {
         switch (row.about) {
@@ -23,7 +29,7 @@ Item {
             return qsTr("Continue reading");
         case "drives":
             //: Comics of a drive plugged into the console.
-            return qsTr("On the USB drive");
+            return row.isFirst ? qsTr("On the USB drive") : "";
         case "library":
             return row.name;
         default:
@@ -89,7 +95,7 @@ Item {
         anchors.topMargin: root.metrics.contentTop
         clip: true
         spacing: root.metrics.space4
-        bottomMargin: root.metrics.space6
+        bottomMargin: root.metrics.space7 + root.metrics.space6
         model: root.view.count
         currentIndex: Math.max(0, root.view.row)
         // A new model sends the list back to its start.
@@ -108,6 +114,8 @@ Item {
 
             readonly property var row: root.reader.edition, root.view, root.reader.homeRowAt(index)
             readonly property bool current: root.focused && index === root.view.row
+            readonly property bool inGrid: row.about === "drives"
+            readonly property real cardWidth: inGrid ? root.gridCardWidth : root.cardWidth
 
             width: rows.width
             sourceComponent: row.about === "notice" ? notice : cards
@@ -128,6 +136,7 @@ Item {
 
                 Column {
                     UiText {
+                        visible: text !== ""
                         leftPadding: root.metrics.marginX
                         bottomPadding: root.metrics.space3
                         topPadding: root.metrics.space3
@@ -140,9 +149,10 @@ Item {
                         id: shelf
 
                         width: line.width
-                        height: root.cardWidth * 1.42 + root.metrics.space3 + 2 * root.metrics.captionLine
+                        height: line.cardWidth * 1.42 + root.metrics.space3 + 2 * root.metrics.captionLine
                         orientation: ListView.Horizontal
-                        spacing: root.metrics.homeTileGap
+                        spacing: line.inGrid ? root.metrics.libraryGap : root.metrics.homeTileGap
+                        interactive: !line.inGrid
                         leftMargin: root.metrics.marginX
                         rightMargin: root.metrics.marginX
                         model: line.row.count ?? 0
@@ -150,7 +160,7 @@ Item {
                         onModelChanged: currentIndex = Qt.binding(() => line.row.column ?? 0)
                         highlightRangeMode: ListView.ApplyRange
                         // The card before the one that has the focus stays in sight.
-                        preferredHighlightBegin: root.metrics.marginX + root.cardWidth + spacing
+                        preferredHighlightBegin: root.metrics.marginX + line.cardWidth + spacing
                         preferredHighlightEnd: width - root.metrics.marginX
                         highlightMoveDuration: Tokens.durationSlow
                         highlightMoveVelocity: -1
@@ -161,7 +171,7 @@ Item {
 
                             readonly property bool started: line.row.about === "started"
 
-                            width: root.cardWidth
+                            width: line.cardWidth
                             metrics: root.metrics
                             card: root.reader.edition, root.reader.homeCardAt(line.index, index)
                             focused: line.current && index === line.row.column

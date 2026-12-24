@@ -48,6 +48,10 @@ public:
     // False when the view cannot be loaded.
     bool open();
 
+protected:
+    // Sees every finger before the view does, which may give it to anything.
+    bool event(QEvent *event) override;
+
 private:
     void stayAwake();
 
@@ -65,6 +69,11 @@ std::unique_ptr<Window> newWindow(Reader &reader, ::rust::Box<Pictures> pictures
 
 // Shows the interface in this language. The data must outlive the application.
 void installTranslation(::rust::Slice<const std::uint8_t> translation);
+
+// Has the memory of a page given back to the system as soon as it is freed: the
+// allocator would keep it for later, as much as all the pages take at once. Must
+// come before the threads.
+void giveMemoryBack();
 
 // Adds a typeface to those of the system. The data must outlive the
 // application.

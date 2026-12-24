@@ -44,8 +44,8 @@ It is tested on computers without a graphics card, and has not been tried on a r
 | Button | Everywhere | In a book |
 |---|---|---|
 | Directions | Move | Turn the pages, or move in an enlarged one |
-| A, R1 | Open | Go on |
-| L1 | | Go back a page |
+| A | Open | Go on |
+| L1, R1 | Move by three lines | Go back, go on |
 | L2, R2 | | Make smaller or larger |
 | Y | Mark a book as read | Show the controls |
 | B | Go back | Leave the book |

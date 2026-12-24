@@ -31,6 +31,9 @@ mod ffi {
         /// Those that the system prefers, the first the best, as BCP 47 writes
         /// them.
         fn languages() -> Vec<String>;
+
+        #[rust_name = "give_memory_back"]
+        fn giveMemoryBack();
         #[rust_name = "install_translation"]
         fn installTranslation(translation: &'static [u8]);
         #[rust_name = "install_typeface"]
@@ -50,7 +53,7 @@ mod ffi {
     }
 }
 
-pub use ffi::{install_translation, install_typeface, languages};
+pub use ffi::{give_memory_back, install_translation, install_typeface, languages};
 
 // SAFETY: it only holds a QPromise, which any one thread may fulfil.
 unsafe impl Send for ffi::Reply {}

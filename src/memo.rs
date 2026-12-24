@@ -80,6 +80,14 @@ impl<K: Clone + Eq + Hash, V> Memo<K, V> {
         made
     }
 
+    /// Forgets those whose key is like this.
+    pub fn forget(&self, is_like: impl Fn(&K) -> bool) {
+        let mut inner = self.lock();
+        let gone = inner.made.extract_if(|key, _| is_like(key));
+        let weight: usize = gone.map(|(_, made)| (self.weigh)(&made.value)).sum();
+        inner.weight -= weight;
+    }
+
     /// Forgets what was not asked for since the longest, but never the last.
     fn trim(&self, inner: &mut Inner<K, V>, last: &K) {
         while inner.weight > self.most {
@@ -131,5 +139,7 @@ mod tests {
         assert!(ask(0));
         assert!(memo.get(&3, || Ok::<_, u8>(3)).is_ok());
         assert_eq!([ask(0), ask(1), ask(2), ask(3)], [true, false, true, true]);
+        memo.forget(|key| *key > 1);
+        assert_eq!([ask(0), ask(2), ask(3)], [true, false, false]);
     }
 }

@@ -3,7 +3,7 @@
 use crate::shelf::Size;
 
 /// A page whose size is not known yet has the shape of most of them.
-const USUAL: Size = Size {
+pub const USUAL: Size = Size {
     width: 2,
     height: 3,
 };

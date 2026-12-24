@@ -43,7 +43,7 @@ pub struct Book {
     pub progress: Progress,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
     /// The page to come back to, from 0.
     pub page: usize,
@@ -58,14 +58,24 @@ impl Progress {
 }
 
 /// Which way the pages go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
     LeftToRight,
     /// As manga is read.
     RightToLeft,
     /// One long strip, as webtoons are.
     Down,
+}
+
+/// Those who made a book, once each: one who both wrote and drew it is told twice.
+pub fn authors(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut authors = Vec::new();
+    for name in names {
+        if !name.is_empty() && !authors.contains(&name) {
+            authors.push(name);
+        }
+    }
+    authors
 }
 
 /// A series, and what is in it.
@@ -103,6 +113,27 @@ impl Details {
 pub struct Size {
     pub width: u32,
     pub height: u32,
+}
+
+impl Size {
+    /// In pixels: more than the strip of any webtoon, and than a page scanned
+    /// for printing.
+    const LONGEST_SIDE: u32 = 1 << 16;
+    const LARGEST: u64 = 120_000_000;
+
+    /// `None` when no page is like that, whatever a file or a server tells.
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        let sides = 1..=Self::LONGEST_SIDE;
+        let is_page = sides.contains(&width)
+            && sides.contains(&height)
+            && u64::from(width) * u64::from(height) <= Self::LARGEST;
+        is_page.then_some(Self { width, height })
+    }
+
+    /// The height of a page as wide as 1.
+    pub fn ratio(self) -> f64 {
+        f64::from(self.height) / f64::from(self.width)
+    }
 }
 
 /// What a book shows before its first picture is read. A page whose size is not

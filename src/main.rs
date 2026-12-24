@@ -66,6 +66,7 @@ fn interface(preferred: &[String]) -> (&'static str, &'static [u8]) {
 
 fn run(cli: Cli) -> anyhow::Result<i32> {
     bridge::init();
+    window::give_memory_back();
     let mut app = QGuiApplication::new();
     let (language, translation) = interface(&window::languages());
     window::install_translation(translation);

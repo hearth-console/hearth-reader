@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::HomeRows;
 use crate::server;
-use crate::shelf::{self, Book, Library, Part, ShelfId};
+use crate::shelf::{self, Book, Library, Part, Series, ShelfId};
 
 /// The buttons at the top of the home screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,8 +21,10 @@ impl Top {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Started(Vec<Book>),
-    /// The last series of a library, or all those of the drives.
-    Latest(Option<Library>, Part),
+    /// A line of the series of the drives, and which of them it starts with.
+    Drives(usize, Vec<Series>),
+    /// The last series of a library.
+    Latest(Library, Part),
     /// Something for the reader to do, in place of what is not there.
     Notice(Notice),
 }
@@ -31,6 +33,7 @@ impl Row {
     pub fn len(&self) -> usize {
         match self {
             Self::Started(books) => books.len(),
+            Self::Drives(_, series) => series.len(),
             // When there are more, the last card opens them all.
             Self::Latest(_, part) => part.series.len() + usize::from(part.more),
             Self::Notice(_) => 1,
@@ -41,8 +44,13 @@ impl Row {
         self.len() == 0
     }
 
+    pub(super) fn is_line(&self) -> bool {
+        matches!(self, Self::Drives(..))
+    }
+
     fn is_like(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Drives(a, _), Self::Drives(b, _)) => a == b,
             (Self::Latest(a, _), Self::Latest(b, _)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
@@ -61,19 +69,36 @@ pub enum Notice {
     Failed,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Home {
     /// What each shelf brought.
     pub(super) brought: HashMap<ShelfId, HomeRows>,
     pub(super) trouble: Option<Notice>,
     /// The shelves that have not answered yet.
     pub(super) awaited: Vec<ShelfId>,
+    /// How many series of the drives are side by side.
+    pub(super) across: usize,
     pub rows: Vec<Row>,
     /// `None` while the top has the focus.
     pub row: Option<usize>,
     pub top: usize,
     /// Where the focus is in each row, or comes back to.
     pub columns: Vec<usize>,
+}
+
+impl Default for Home {
+    fn default() -> Self {
+        Self {
+            brought: HashMap::new(),
+            trouble: None,
+            awaited: Vec::new(),
+            across: 1,
+            rows: Vec::new(),
+            row: None,
+            top: 0,
+            columns: Vec::new(),
+        }
+    }
 }
 
 impl Home {
@@ -90,12 +115,20 @@ impl Home {
         let mut rows = vec![Row::Started(started)];
         // What was just plugged in comes first.
         for shelf in shelves.iter().rev() {
-            let latest = of(shelf).into_iter().flat_map(|rows| rows.latest.clone());
-            rows.extend(
-                latest
-                    .filter(|(_, part)| !part.series.is_empty())
-                    .map(|(library, part)| Row::Latest(library, part)),
-            );
+            for (library, part) in of(shelf).into_iter().flat_map(|rows| rows.latest.clone()) {
+                match library {
+                    Some(library) if !part.series.is_empty() => {
+                        rows.push(Row::Latest(library, part));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let lines = part.series.chunks(self.across).enumerate();
+                        rows.extend(
+                            lines.map(|(line, them)| Row::Drives(line * self.across, them.into())),
+                        );
+                    }
+                }
+            }
         }
         rows.retain(|row| !row.is_empty());
         if let Some(trouble) = self.trouble {
@@ -104,6 +137,7 @@ impl Home {
             rows.push(Row::Notice(Notice::Link));
         }
 
+        let held = self.held();
         let before = std::mem::replace(&mut self.rows, rows);
         let columns = std::mem::take(&mut self.columns);
         let find = |row: &Row| before.iter().position(|it| it.is_like(row));
@@ -125,6 +159,45 @@ impl Home {
             None if is_first => last.map(|_| 0),
             None => None,
         };
+        if let Some(held) = held {
+            self.hold(held);
+        }
+    }
+
+    /// Which series of the drives has the focus.
+    fn held(&self) -> Option<usize> {
+        let row = self.row?;
+        match self.rows.get(row)? {
+            Row::Drives(first, _) => Some(first + self.columns.get(row)?),
+            _ => None,
+        }
+    }
+
+    /// Gives the focus to this series of the drives, or to the last one.
+    fn hold(&mut self, place: usize) {
+        let rows = self.rows.iter().enumerate().rev();
+        let line = rows
+            .filter_map(|(row, it)| match it {
+                Row::Drives(first, series) => Some((row, *first, series.len())),
+                _ => None,
+            })
+            .find(|(_, first, _)| *first <= place);
+        if let Some((row, first, count)) = line {
+            self.row = Some(row);
+            self.columns[row] = (place - first).min(count - 1);
+        }
+    }
+
+    /// Moves the focus to another row. The lines of the drives are a grid: it
+    /// goes straight up and down there.
+    pub(super) fn go_to(&mut self, row: usize) {
+        if let Some(from) = self.row
+            && self.rows[from].is_line()
+            && self.rows[row].is_line()
+        {
+            self.columns[row] = self.columns[from].min(self.rows[row].len() - 1);
+        }
+        self.row = Some(row);
     }
 }
 

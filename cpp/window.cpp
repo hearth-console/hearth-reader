@@ -16,6 +16,8 @@
 #include <QtQuick/QQuickAsyncImageProvider>
 #include <QtQuick/QQuickItem>
 
+#include <malloc.h>
+
 #include <chrono>
 #include <utility>
 
@@ -27,6 +29,9 @@ Q_LOGGING_CATEGORY(lcWindow, "hearth.reader.window")
 
 // Whoever did not touch anything for this long does not read any more.
 constexpr std::chrono::minutes LONGEST_PAGE { 10 };
+
+// In bytes: less than a page takes, and more than all the rest.
+constexpr int LARGE = 1 << 20;
 
 class PictureResponse : public QQuickImageResponse
 {
@@ -98,7 +103,7 @@ void Reply::finish(std::uint32_t width, std::uint32_t height,
         return;
     }
     const QImage picture(pixels.data(), static_cast<int>(width), static_cast<int>(height),
-                         4 * static_cast<qsizetype>(width), QImage::Format_RGBA8888);
+                         4 * static_cast<qsizetype>(width), QImage::Format_RGBA8888_Premultiplied);
     m_picture.addResult(picture.copy());
 }
 
@@ -134,6 +139,14 @@ bool Window::open()
     return true;
 }
 
+bool Window::event(QEvent *event)
+{
+    if (event->type() == QEvent::TouchBegin || event->type() == QEvent::TabletPress) {
+        m_reader.touched();
+    }
+    return QQuickView::event(event);
+}
+
 void Window::stayAwake()
 {
     m_awake.keep(m_attention.isActive() && m_reader.page() == Reading::Page::Pages);
@@ -163,6 +176,13 @@ void installTranslation(::rust::Slice<const std::uint8_t> translation)
     auto *translator = new QTranslator(qApp);
     if (translator->load(translation.data(), static_cast<int>(translation.size()))) {
         QCoreApplication::installTranslator(translator);
+    }
+}
+
+void giveMemoryBack()
+{
+    if (mallopt(M_MMAP_THRESHOLD, LARGE) == 0) {
+        qCWarning(lcWindow) << "the memory of the pages will not be given back at once";
     }
 }
 

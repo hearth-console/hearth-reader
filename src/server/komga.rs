@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ureq::http::header::AUTHORIZATION;
 
-use super::{Error, NAME, Result, Site, probe, read};
+use super::{Error, NAME, Result, Site, answered, probe, read};
 use crate::naming::Name;
 use crate::shelf::{
     self, Book, Cover, Details, Flow, Key, Library, Pages, Part, Progress, Series, Shelf, ShelfId,
@@ -20,7 +20,7 @@ const ROW: &str = "20";
 /// How many series are read at once from a library.
 const PART: &str = "200";
 
-pub(super) fn answers(site: &Site) -> Result<bool> {
+pub(super) fn answers(site: &Site) -> Result<Option<String>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Claim {
@@ -28,7 +28,8 @@ pub(super) fn answers(site: &Site) -> Result<bool> {
         _is_claimed: bool,
     }
     let answer = probe(site, "api/v1/claim")?;
-    Ok(answer.is_some_and(|answer| serde_json::from_slice::<Claim>(&answer).is_ok()))
+    let claim = answer.filter(|(_, answer)| serde_json::from_slice::<Claim>(answer).is_ok());
+    Ok(claim.map(|(address, _)| address))
 }
 
 /// The key made for this console.
@@ -47,7 +48,7 @@ pub(super) fn sign_in(site: &Site, name: &str, password: &str) -> Result<String>
         .send_json(json!({ "comment": comment }));
     match answer {
         Err(ureq::Error::StatusCode(404 | 405)) => Err(Error::TooOld),
-        answer => Ok(read::<Made>(answer?)?.key),
+        answer => Ok(read::<Made>(answered(answer)?)?.key),
     }
 }
 
@@ -289,20 +290,14 @@ impl Shelf for Komga {
             &[("unpaged", "true"), ("sort", "metadata.numberSort,asc")],
             &json!({ "condition": is("seriesId", id) }),
         )?;
-        let mut authors: Vec<String> = Vec::new();
-        for Author { name } in &series.books_metadata.authors {
-            // One who both wrote and drew it is there twice.
-            if !authors.contains(name) {
-                authors.push(name.clone());
-            }
-        }
+        let authors = series.books_metadata.authors.iter();
         let summary = if series.metadata.summary.is_empty() {
             series.books_metadata.summary.clone()
         } else {
             series.metadata.summary.clone()
         };
         Ok(Details {
-            authors,
+            authors: shelf::authors(authors.map(|author| author.name.clone())),
             summary,
             flow: flow(&series.metadata.reading_direction),
             series: self.series(series),
@@ -313,12 +308,7 @@ impl Shelf for Komga {
     fn pages(&self, book: &str) -> shelf::Result<Pages> {
         let path = format!("api/v1/books/{book}/pages");
         let pages: Vec<PageDto> = self.site.get(&path, &[])?;
-        let size = |page: PageDto| {
-            Some(Size {
-                width: page.width.filter(|width| *width > 0)?,
-                height: page.height.filter(|height| *height > 0)?,
-            })
-        };
+        let size = |page: PageDto| Size::new(page.width?, page.height?);
         Ok(Pages {
             sizes: pages.into_iter().map(size).collect(),
             flow: None,
@@ -347,7 +337,7 @@ impl Shelf for Komga {
             let read = json!({ "page": progress.page + 1, "completed": progress.finished });
             self.site.signed(self.site.agent.patch(url)).send_json(read)
         };
-        done.map_err(Error::from)?;
+        answered(done)?;
         Ok(())
     }
 }

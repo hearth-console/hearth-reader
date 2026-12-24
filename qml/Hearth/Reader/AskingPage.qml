@@ -35,8 +35,9 @@ Item {
         case "address":
             return qsTr("Komga or Kavita. For example: 192.168.1.20");
         case "name":
-            if (view.server === "Komga")
-                return qsTr("On Komga, it is an email address.");
+            if (view.byMail)
+                //: %1 is the kind of the server: "Komga".
+                return qsTr("On %1, it is an email address.").arg(view.server);
             //: %1 is the kind of the server: "Kavita".
             return qsTr("The one you use on %1.").arg(view.server ?? "");
         default:

@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig};
-use ureq::{Agent, Body, RequestBuilder};
+use ureq::{Agent, Body, RequestBuilder, ResponseExt};
 
 use crate::shelf::{Shelf, ShelfId};
 
@@ -23,6 +23,8 @@ const NAME: &str = "Hearth Reader";
 const CONNECT_WITHIN: Duration = Duration::from_secs(5);
 /// A page of a book that a slow machine has to unpack.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+/// How many times the address that the reader typed may lead to another one.
+const MOST_REDIRECTS: u32 = 5;
 /// Larger than any page of a book, in bytes.
 const LARGEST_ANSWER: u64 = 128 * 1024 * 1024;
 
@@ -67,6 +69,16 @@ fn refuses_certificate(error: &io::Error) -> bool {
         .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
 }
 
+/// Never shown, not even in a journal.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(pub String);
+
+impl fmt::Debug for Password {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Password")
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +91,19 @@ pub enum Kind {
 impl Kind {
     const ALL: [Self; 2] = [Self::Komga, Self::Kavita];
 
+    /// As its readers know it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Komga => "Komga",
+            Self::Kavita => "Kavita",
+        }
+    }
+
+    /// Whether its readers sign in with their email address.
+    pub fn is_by_mail(self) -> bool {
+        self == Self::Komga
+    }
+
     /// The port that it listens to unless its owner changed it.
     fn port(self) -> u16 {
         match self {
@@ -87,7 +112,8 @@ impl Kind {
         }
     }
 
-    fn answers(self, site: &Site) -> Result<bool> {
+    /// The address where a server of this kind answers, if any does.
+    fn answers(self, site: &Site) -> Result<Option<String>> {
         match self {
             Self::Komga => komga::answers(site),
             Self::Kavita => kavita::answers(site),
@@ -121,17 +147,20 @@ impl fmt::Debug for Account {
 }
 
 /// Looks for a server at the address that the reader typed, which may lack what
-/// people leave out: "http://", and the port.
+/// people leave out: "http://", and the port. What it finds is where the server
+/// itself is, and no address that only leads there.
 pub fn find(typed: &str) -> Result<Found> {
     let typed = typed.trim().trim_end_matches('/');
     let mut failure = None;
     let mut is_something_there = false;
     for (kinds, address) in candidates(typed) {
-        let site = Site::new(&address, None);
+        let site = Site::unknown(&address);
         for kind in kinds {
             match kind.answers(&site) {
-                Ok(true) => return Ok(Found { kind, address }),
-                Ok(false) => is_something_there = true,
+                Ok(Some(address)) => return Ok(Found { kind, address }),
+                Ok(None) => is_something_there = true,
+                // The addresses that are left are less safe.
+                Err(error @ Error::Untrusted(_)) => return Err(error),
                 Err(error) => {
                     failure.get_or_insert(error);
                     // Nor would another kind be reached there.
@@ -197,6 +226,22 @@ pub fn open(account: &Account, shelf: ShelfId) -> Arc<dyn Shelf> {
     }
 }
 
+fn agent(redirects: u32) -> Agent {
+    Agent::config_builder()
+        .max_redirects(redirects)
+        .timeout_connect(Some(CONNECT_WITHIN))
+        .timeout_global(Some(ANSWER_WITHIN))
+        .user_agent(NAME)
+        .tls_config(
+            TlsConfig::builder()
+                // A server at home may have a certificate of its owner's own.
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into()
+}
+
 /// Where a server is, and the key that opens it. Its calls block.
 struct Site {
     agent: Agent,
@@ -205,23 +250,21 @@ struct Site {
 }
 
 impl Site {
+    /// Where a server is known to be. What is told to it goes nowhere else.
     fn new(address: &str, key: Option<&str>) -> Self {
-        let agent = Agent::config_builder()
-            .timeout_connect(Some(CONNECT_WITHIN))
-            .timeout_global(Some(ANSWER_WITHIN))
-            .user_agent(NAME)
-            .tls_config(
-                TlsConfig::builder()
-                    // A server at home may have a certificate of its owner's own.
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-            .into();
         Self {
-            agent,
+            agent: agent(0),
             address: address.to_owned(),
             key: key.map(str::to_owned),
+        }
+    }
+
+    /// Where there may be a server, or what leads to one.
+    fn unknown(address: &str) -> Self {
+        Self {
+            agent: agent(MOST_REDIRECTS),
+            address: address.to_owned(),
+            key: None,
         }
     }
 
@@ -253,7 +296,7 @@ impl Site {
         let request = request
             .header("Accept", accepted)
             .query_pairs(query.iter().copied());
-        Ok(request.call()?)
+        answered(request.call())
     }
 
     fn post<T: DeserializeOwned>(
@@ -272,8 +315,17 @@ impl Site {
         body: &impl Serialize,
     ) -> Result<Response<Body>> {
         let request = self.signed(self.agent.post(self.url(path)));
-        Ok(request.query_pairs(query.iter().copied()).send_json(body)?)
+        answered(request.query_pairs(query.iter().copied()).send_json(body))
     }
+}
+
+/// An address that leads to another one does not do what it was asked.
+fn answered(answer: std::result::Result<Response<Body>, ureq::Error>) -> Result<Response<Body>> {
+    let answer = answer?;
+    if answer.status().is_redirection() {
+        return Err(Error::Failed(ureq::Error::TooManyRedirects));
+    }
+    Ok(answer)
 }
 
 fn bytes(mut answer: Response<Body>) -> Result<Vec<u8>> {
@@ -285,13 +337,21 @@ fn read<T: DeserializeOwned>(answer: Response<Body>) -> Result<T> {
     Ok(serde_json::from_slice(&bytes(answer)?).map_err(ureq::Error::Json)?)
 }
 
-/// What a site answers without a key at a path that only one kind has; `None`
-/// if it does not have it either.
-fn probe(site: &Site, path: &str) -> Result<Option<Vec<u8>>> {
-    match site.ask(path, &[]) {
-        Ok(answer) => Ok(Some(bytes(answer)?)),
-        Err(error @ (Error::Unreachable(_) | Error::Untrusted(_))) => Err(error),
-        Err(_) => Ok(None),
+/// What a site answers without a key at a path that only one kind has, and the
+/// address of the site that answered; `None` if it does not have the path either.
+fn probe(site: &Site, path: &str) -> Result<Option<(String, Vec<u8>)>> {
+    let answer = match site.ask(path, &[]) {
+        Ok(answer) => answer,
+        Err(error @ (Error::Unreachable(_) | Error::Untrusted(_))) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    let end = answer.get_uri().to_string();
+    let address = end.strip_suffix(path).map(|it| it.trim_end_matches('/'));
+    // The password must not leave a safe address for one that is not.
+    let is_less_safe = |it: &str| site.address.starts_with("https:") && !it.starts_with("https:");
+    match address.filter(|it| !is_less_safe(it)) {
+        Some(address) => Ok(Some((address.to_owned(), bytes(answer)?))),
+        None => Ok(None),
     }
 }
 

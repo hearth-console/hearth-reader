@@ -16,6 +16,8 @@ Item {
     readonly property real coverHeight: Math.round(coverRatio * width)
     readonly property real coverRatio: 1.42
 
+    property int gesturePolicy: TapHandler.DragThreshold
+
     signal chosen
     signal held
 
@@ -24,6 +26,7 @@ Item {
     Tap {
         id: tap
 
+        gesturePolicy: root.gesturePolicy
         onTapped: root.chosen()
         onLongPressed: root.held()
     }

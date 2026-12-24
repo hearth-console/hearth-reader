@@ -8,6 +8,8 @@
 use std::env;
 
 use hearth_reader::naming::Kind;
+use hearth_reader::picture;
+use hearth_reader::room::Room;
 use hearth_reader::server::{self, Error};
 use hearth_reader::shelf::{Cover, Flow, Progress, Shelf};
 
@@ -52,11 +54,12 @@ fn read(shelf: &dyn Shelf) -> TestResult {
 
     let book = &details.books[0];
     let id = &book.key.id;
+    let room = Room::new(0, 1);
     let pages = shelf.pages(id)?;
     assert_eq!(pages.sizes.len(), book.pages);
     assert!(pages.sizes.iter().all(Option::is_some));
-    hearth_reader::picture::decode(&shelf.page(id, 0)?)?;
-    hearth_reader::picture::decode(&shelf.page(id, book.pages - 1)?)?;
+    picture::decode(&shelf.page(id, 0)?, &room)?;
+    picture::decode(&shelf.page(id, book.pages - 1)?, &room)?;
     assert!(!shelf.cover(&Cover::Book(id.clone()))?.is_empty());
 
     let at = |shelf: &dyn Shelf| {

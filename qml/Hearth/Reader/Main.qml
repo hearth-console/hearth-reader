@@ -81,15 +81,6 @@ Item {
             reader.letKeysGo();
     }
 
-    // Sees every finger, and keeps none from what is under it.
-    PointHandler {
-        acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
-        onActiveChanged: {
-            if (active)
-                root.reader.touched();
-        }
-    }
-
     Connections {
         target: root.reader
 

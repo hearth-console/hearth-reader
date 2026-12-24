@@ -66,6 +66,7 @@ fn account() -> std::result::Result<Account, serde_json::Error> {
 /// A drive with two series, on the home screen.
 fn state() -> State {
     let mut state = State::new(None, PREFERENCES);
+    state.set_columns_at_home(4);
     let all = vec![series(DRIVES, "Alone"), series(DRIVES, "Blake")];
     state.learn(News::Home(
         DRIVES,
@@ -230,6 +231,39 @@ fn a_mark_shows_before_the_server_answers() {
 }
 
 #[test]
+fn the_series_of_a_drive_are_a_grid() {
+    let mut state = State::new(None, PREFERENCES);
+    state.set_columns_at_home(3);
+    let titles = ["A", "B", "C", "D", "E", "F", "G", "H"];
+    let all = titles.map(|title| series(DRIVES, title)).to_vec();
+    state.learn(News::Home(
+        DRIVES,
+        Ok(HomeRows {
+            started: vec![book(1)],
+            latest: vec![row(None, all, false)],
+        }),
+    ));
+    let focus = |state: &State| {
+        let row = state.home.row?;
+        Some((row, state.home.columns[row]))
+    };
+    let lengths: Vec<usize> = state.home.rows.iter().map(Row::len).collect();
+    assert_eq!(lengths, [1, 3, 3, 2]);
+    press(&mut state, &[Button::Down, Button::Right, Button::Right]);
+    press(&mut state, &[Button::Down]);
+    assert_eq!(focus(&state), Some((2, 2)));
+    press(&mut state, &[Button::Next]);
+    assert_eq!(focus(&state), Some((3, 1)));
+
+    // The computer is folded back: the same series keeps the focus.
+    state.set_columns_at_home(5);
+    assert_eq!(focus(&state), Some((2, 2)));
+    press(&mut state, &[Button::Up, Button::Confirm]);
+    let open = state.series().map(|page| page.series.title.clone());
+    assert_eq!(open.as_deref(), Some("C"));
+}
+
+#[test]
 fn the_focus_stays_on_its_row_when_others_come() -> TestResult {
     let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
     let comics = || {
@@ -277,6 +311,20 @@ fn the_focus_stays_on_its_row_when_others_come() -> TestResult {
         result: Ok(comics().1),
     });
     assert_eq!(state.take_orders(), [part(1)]);
+
+    // Opened again before the answers to the first time.
+    press(&mut state, &[Button::Back, Button::Confirm]);
+    state.take_orders();
+    for number in [0, 0, 1] {
+        state.learn(News::Part {
+            shelf: SERVER,
+            library: Some("Comics".to_owned()),
+            part: number,
+            result: Ok(comics().1),
+        });
+    }
+    assert_eq!(state.take_orders(), [part(1), part(2)]);
+    assert_eq!(state.grid().map(|grid| grid.series.len()), Some(2));
     Ok(())
 }
 
@@ -297,7 +345,10 @@ fn a_server_that_does_not_answer_leaves_what_it_brought() -> TestResult {
     ));
     let gone = server::Error::Failed(ureq::Error::BadUri("cut".to_owned()));
     state.learn(News::Home(SERVER, Err(shelf::Error::Server(gone))));
-    let rows = [Row::Latest(latest.0, latest.1), Row::Notice(Notice::Failed)];
+    let rows = [
+        Row::Latest(library("Comics"), latest.1),
+        Row::Notice(Notice::Failed),
+    ];
     assert_eq!(state.home.rows, rows);
 
     // It is tried again.
@@ -306,6 +357,17 @@ fn a_server_that_does_not_answer_leaves_what_it_brought() -> TestResult {
     let again = [Order::Home(SERVER), Order::Home(DRIVES)];
     assert_eq!(state.take_orders(), again);
     Ok(())
+}
+
+fn find(request: Request, address: &str) -> Order {
+    Order::Find {
+        request,
+        address: address.to_owned(),
+    }
+}
+
+fn question(state: &State) -> Option<Question> {
+    state.asking().map(|asking| asking.question)
 }
 
 fn type_text(state: &mut State, text: &str) {
@@ -320,28 +382,29 @@ fn a_server_is_linked_step_by_step() -> TestResult {
     let mut state = state();
     state.choose(0, 1);
     state.choose(0, 0);
-    let question = |state: &State| state.asking().map(|asking| asking.question);
     assert_eq!(question(&state), Some(Question::Address));
     type_text(&mut state, "example.org");
-    assert_eq!(state.take_orders(), [Order::Find("example.org".to_owned())]);
+    assert_eq!(state.take_orders(), [find(1, "example.org")]);
 
     let found = Found {
         kind: server::Kind::Komga,
         address: "http://example.org".to_owned(),
     };
-    state.learn(News::Found(Ok(found.clone())));
+    state.learn(News::Found(1, Ok(found.clone())));
     assert_eq!(question(&state), Some(Question::Name));
     type_text(&mut state, "reader");
     type_text(&mut state, "wrong");
-    state.learn(News::SignedIn(Err(server::Error::Refused)));
+    state.learn(News::SignedIn(3, Err(server::Error::Refused)));
     let trouble = state.asking().and_then(|asking| asking.trouble);
     assert_eq!(trouble, Some(Trouble::Refused));
 
     state.take_orders();
     state.type_in(0, Input::Done);
     assert!(matches!(&state.take_orders()[..], [Order::SignIn { .. }]));
-    state.learn(News::SignedIn(Ok((SERVER, account()?))));
+    state.learn(News::SignedIn(4, Ok(account()?)));
     assert_eq!(state.page(), Page::Home);
+    assert_eq!(state.take_orders(), [Order::Link(account()?)]);
+    state.learn(News::Linked(SERVER, account()?));
     assert!(state.server().is_some());
     let home = [Order::Home(SERVER), Order::Home(DRIVES)];
     assert_eq!(state.take_orders(), home);
@@ -349,23 +412,34 @@ fn a_server_is_linked_step_by_step() -> TestResult {
 }
 
 #[test]
-fn signing_in_can_be_given_up() -> TestResult {
+fn a_late_answer_is_not_taken_for_another() -> TestResult {
     let mut state = state();
     state.choose(0, 1);
     state.choose(0, 0);
-    type_text(&mut state, "example.org");
-    state.learn(News::Found(Ok(Found {
-        kind: server::Kind::Komga,
-        address: "http://example.org".to_owned(),
-    })));
+    type_text(&mut state, "wrong.org");
+    state.type_in(0, Input::Cancel);
+    type_text(&mut state, "/right");
+    let orders = [find(1, "wrong.org"), find(2, "wrong.org/right")];
+    assert_eq!(state.take_orders(), orders);
+    let found = |address: &str| {
+        Ok(Found {
+            kind: server::Kind::Komga,
+            address: address.to_owned(),
+        })
+    };
+    state.learn(News::Found(1, found("http://wrong.org")));
+    assert_eq!(question(&state), Some(Question::Address));
+    state.learn(News::Found(2, found("http://right.org")));
+    assert_eq!(question(&state), Some(Question::Name));
+
+    // Giving up leaves things as they were.
     type_text(&mut state, "reader");
     type_text(&mut state, "password");
-    state.type_in(0, Input::Pressed(Key::Back));
     state.take_orders();
-    state.learn(News::SignedIn(Ok((SERVER, account()?))));
-    assert_eq!(state.take_orders(), [Order::SignOut]);
-    assert!(state.server().is_none());
-    assert_eq!(state.page(), Page::Asking);
+    state.type_in(0, Input::Pressed(Key::Back));
+    state.learn(News::SignedIn(4, Ok(account()?)));
+    assert_eq!(state.take_orders(), []);
+    assert_eq!(question(&state), Some(Question::Password));
     Ok(())
 }
 

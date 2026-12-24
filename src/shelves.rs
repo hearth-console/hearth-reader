@@ -53,6 +53,11 @@ impl Shelves {
         id
     }
 
+    /// Holds no drive any more, once the reader is done with a book.
+    pub fn close_books(&self) {
+        self.drives.close();
+    }
+
     pub fn unlink(&self) {
         self.linked().server = None;
     }
@@ -79,16 +84,24 @@ impl Shelves {
     }
 
     /// What this is called from one run to the next, and whatever the servers
-    /// were in between.
-    pub fn lasting_name(&self, key: &Key) -> String {
-        let linked = self.linked();
-        match linked
-            .server
-            .as_ref()
-            .filter(|server| server.id == key.shelf)
-        {
-            Some(server) => format!("{} {}", server.address, key.id),
-            None => key.id.clone(),
+    /// were in between; `None` when its server is not linked any more.
+    pub fn lasting_name(&self, key: &Key) -> Option<String> {
+        if key.shelf == DRIVES {
+            return Some(key.id.clone());
         }
+        let linked = self.linked();
+        let server = linked.server.as_ref().filter(|it| it.id == key.shelf)?;
+        Some(format!("{} {}", server.address, key.id))
+    }
+
+    /// The book of the server that is linked which has this lasting name.
+    pub fn book(&self, name: &str) -> Option<Key> {
+        let linked = self.linked();
+        let server = linked.server.as_ref()?;
+        let id = name.strip_prefix(&server.address)?.strip_prefix(' ')?;
+        Some(Key {
+            shelf: server.id,
+            id: id.to_owned(),
+        })
     }
 }

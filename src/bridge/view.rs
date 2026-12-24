@@ -5,12 +5,9 @@ use crate::gallery::{self, Subject as Shown};
 use crate::naming::{Kind as Named, Name};
 use crate::reading::{Beside, Control, Display};
 use crate::server;
-use crate::shelf::{Book, Cover, Series, Size};
-use crate::spread::Placed;
+use crate::shelf::{Book, Cover, Series};
+use crate::spread::{Placed, USUAL};
 use crate::state::{Notice, Question, Row, State, Subject, Trouble};
-
-/// The height of a page whose size is not known, over its width.
-const USUAL_RATIO: f64 = 1.42;
 
 /// The `row` that has the focus, -1 for the buttons at the top, whose own is at
 /// `top`; the `count` of the rows, and whether there may be more.
@@ -25,17 +22,20 @@ pub fn home(state: &State) -> Described {
 }
 
 /// What the row is `about`, the `name` of its library, how many cards there are,
-/// and the `column` that has the focus, or comes back to it.
+/// and the `column` that has the focus, or comes back to it. The series of the
+/// drives take several rows, of which one `isFirst`.
 pub fn home_row(state: &State, row: usize) -> Described {
     let Some(it) = state.home.rows.get(row) else {
         return Described::default();
     };
     let described = match it {
         Row::Started(_) => Described::default().text("about", "started"),
-        Row::Latest(Some(library), _) => Described::default()
+        Row::Drives(first, _) => Described::default()
+            .text("about", "drives")
+            .with("isFirst", &(*first == 0)),
+        Row::Latest(library, _) => Described::default()
             .text("about", "library")
             .text("name", &library.name),
-        Row::Latest(None, _) => Described::default().text("about", "drives"),
         Row::Notice(it) => Described::default()
             .text("about", "notice")
             .text("notice", notice(*it)),
@@ -50,6 +50,7 @@ pub fn home_row(state: &State, row: usize) -> Described {
 pub fn home_card(state: &State, row: usize, column: usize) -> Described {
     match state.home.rows.get(row) {
         Some(Row::Started(books)) => books.get(column).map(book).unwrap_or_default(),
+        Some(Row::Drives(_, them)) => them.get(column).map(series).unwrap_or_default(),
         Some(Row::Latest(_, part)) => match part.series.get(column) {
             Some(one) => series(one),
             None => Described::default().with("more", &true),
@@ -178,17 +179,14 @@ pub fn spread(state: &State, spread: usize) -> Described {
 /// over its width, and how many pixels `wide` it is, 0 when it is not known.
 pub fn strip_page(state: &State, page: usize) -> Described {
     let Some(reading) = state.reading() else {
-        return Described::default().with("ratio", &USUAL_RATIO);
+        return Described::default().with("ratio", &USUAL.ratio());
     };
     let picture = Shown::Page(reading.book.key.clone(), page);
     let size = reading.sizes().get(page).copied().flatten();
     let wide = size.and_then(|size| i32::try_from(size.width).ok());
-    let ratio = size.map_or(USUAL_RATIO, |Size { width, height }| {
-        f64::from(height) / f64::from(width.max(1))
-    });
     Described::default()
         .text("picture", &gallery::address(&picture))
-        .with("ratio", &ratio)
+        .with("ratio", &size.unwrap_or(USUAL).ratio())
         .with("wide", &wide.unwrap_or(0))
 }
 
@@ -197,14 +195,15 @@ pub fn settings(state: &State) -> Described {
     let server = state.server();
     Described::default()
         .number("focus", state.setting)
-        .text_if("server", server.map(|account| server_name(account.kind)))
+        .text_if("server", server.map(|account| account.kind.name()))
         .text_if("address", server.map(|account| &*account.address))
         .text_if("name", server.map(|account| &*account.name))
         .with("pairs", &state.preferences().pairs)
 }
 
 /// What the reader types, whether the server is to answer, and the `trouble`
-/// with what was typed before.
+/// with what was typed before. `byMail` is for a server whose readers sign in
+/// with their email address.
 pub fn asking(state: &State) -> Described {
     let Some(asking) = state.asking() else {
         return Described::default();
@@ -225,16 +224,13 @@ pub fn asking(state: &State) -> Described {
     });
     Described::default()
         .text("question", question)
-        .with("waiting", &asking.waiting)
+        .with("waiting", &asking.is_waiting())
         .text_if("trouble", trouble)
-        .text_if("server", asking.server().map(server_name))
-}
-
-fn server_name(kind: server::Kind) -> &'static str {
-    match kind {
-        server::Kind::Komga => "Komga",
-        server::Kind::Kavita => "Kavita",
-    }
+        .text_if("server", asking.server().map(server::Kind::name))
+        .with(
+            "byMail",
+            &asking.server().is_some_and(server::Kind::is_by_mail),
+        )
 }
 
 fn notice(notice: Notice) -> &'static str {

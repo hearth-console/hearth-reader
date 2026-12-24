@@ -9,7 +9,7 @@ use hearth_design::navigation::Direction;
 use hearth_design::text_entry::Arrangement;
 
 use crate::reading::{Beside, Control, Habit, Reading, Wish};
-use crate::server::{self, Account, Found};
+use crate::server::{self, Account, Found, Password};
 use crate::shelf::{self, Book, Details, Library, Pages, Part, Progress, Series, ShelfId, Size};
 
 use home::notice;
@@ -31,6 +31,9 @@ pub enum Page {
     Settings,
 }
 
+/// Tells the answers to one question from those to the one before.
+pub type Request = u64;
+
 /// What the state asks of the threads.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
@@ -51,12 +54,18 @@ pub enum Order {
     Mark(shelf::Key, Progress),
     /// Says so once all the marks before are made.
     Settle,
-    Find(String),
+    Find {
+        request: Request,
+        address: String,
+    },
     SignIn {
+        request: Request,
         found: Found,
         name: String,
-        password: String,
+        password: Password,
     },
+    /// Read from the server of this account from now on.
+    Link(Account),
     SignOut,
     /// Keep what the reader chose for this series.
     Habit(shelf::Key, Habit),
@@ -80,8 +89,9 @@ pub enum News {
     Details(shelf::Key, shelf::Result<Details>),
     Pages(shelf::Key, shelf::Result<(Pages, Habit)>),
     Settled,
-    Found(server::Result<Found>),
-    SignedIn(server::Result<(ShelfId, Account)>),
+    Found(Request, server::Result<Found>),
+    SignedIn(Request, server::Result<Account>),
+    Linked(ShelfId, Account),
     /// The size of a page of the book that is read.
     Size(shelf::Key, usize, Size),
 }
@@ -120,6 +130,8 @@ pub enum Subject {
 pub struct Grid {
     pub subject: Subject,
     pub series: Vec<Series>,
+    /// How many parts of the library are there.
+    parts: usize,
     pub waiting: bool,
     pub trouble: Option<Notice>,
     pub focus: usize,
@@ -170,6 +182,9 @@ impl Setting {
     pub const ALL: [Self; 2] = [Self::Server, Self::Pairs];
 }
 
+/// How many lines [`Button::Previous`] and [`Button::Next`] go over.
+const LEAP: usize = 3;
+
 #[derive(Debug)]
 pub struct State {
     /// Those that are open, the one that is seen last. Never empty.
@@ -182,6 +197,8 @@ pub struct State {
     reading: Option<Reading>,
     /// The book that is to be read once its pages are known.
     opening: Option<Book>,
+    /// The last that was made of a server.
+    request: Request,
     asking: Option<Asking>,
     pub setting: usize,
     dialog: Option<(Dialog, usize)>,
@@ -206,6 +223,7 @@ impl State {
             series: None,
             reading: None,
             opening: None,
+            request: 0,
             asking: None,
             setting: 0,
             dialog: None,
@@ -341,8 +359,9 @@ impl State {
                     }
                 }
             }
-            News::Found(found) => self.learn_found(found),
-            News::SignedIn(account) => self.learn_account(account),
+            News::Found(request, found) => self.learn_found(request, found),
+            News::SignedIn(request, account) => self.learn_account(request, account),
+            News::Linked(shelf, account) => self.link(shelf, account),
             News::Size(book, page, size) => {
                 if let Some(reading) = &mut self.reading
                     && reading.book.key == book
@@ -385,18 +404,20 @@ impl State {
         };
         let is_same = matches!(&grid.subject, Subject::Library(of, Library { id, .. })
             if *of == shelf && Some(id) == library.as_ref());
-        if !is_same || !grid.waiting {
+        if !is_same || !grid.waiting || part != grid.parts {
             return;
         }
         match result {
             Ok(listed) => {
+                grid.parts += 1;
+                // A server that has nothing more to say may not say so.
+                grid.waiting = listed.more && !listed.series.is_empty();
                 grid.series.extend(listed.series);
-                grid.waiting = listed.more;
-                if listed.more {
+                if grid.waiting {
                     self.orders.push(Order::Part {
                         shelf,
                         library,
-                        part: part + 1,
+                        part: grid.parts,
                     });
                 }
             }
@@ -530,6 +551,16 @@ impl State {
 
     pub fn set_columns(&mut self, columns: usize) {
         self.columns = columns.max(1);
+    }
+
+    /// The same for the series of the drives, on the home screen.
+    pub fn set_columns_at_home(&mut self, columns: usize) {
+        let columns = columns.max(1);
+        if self.home.across != columns {
+            self.home.across = columns;
+            self.home.arrange(&self.shelves());
+            self.edition = self.edition.wrapping_add(1);
+        }
     }
 
     /// Does something with the pages, if a book is read and nothing is over it.
@@ -742,8 +773,13 @@ impl State {
         };
         let column = home.columns[row];
         match button {
-            Button::Up => home.row = row.checked_sub(1),
-            Button::Down if row + 1 < home.rows.len() => home.row = Some(row + 1),
+            Button::Up if row == 0 => home.row = None,
+            Button::Up => home.go_to(row - 1),
+            Button::Down if row + 1 < home.rows.len() => home.go_to(row + 1),
+            Button::Previous if row > 0 => home.go_to(row.saturating_sub(LEAP)),
+            Button::Next if row + 1 < home.rows.len() => {
+                home.go_to((row + LEAP).min(home.rows.len() - 1));
+            }
             Button::Left if column > 0 => home.columns[row] -= 1,
             Button::Right if column + 1 < home.rows[row].len() => home.columns[row] += 1,
             Button::Confirm => self.open_card(row, column),
@@ -782,16 +818,19 @@ impl State {
                 self.pages.push(Page::Series);
                 self.open(book);
             }
-            Row::Latest(library, part) => match (part.series.get(column), library) {
-                (Some(series), _) => {
+            Row::Drives(_, series) => {
+                let series = series[column].clone();
+                self.open_series(series);
+            }
+            Row::Latest(library, part) => match part.series.get(column) {
+                Some(series) => {
                     let series = series.clone();
                     self.open_series(series);
                 }
-                (None, Some(library)) => {
+                None => {
                     let library = library.clone();
                     self.open_library(library);
                 }
-                (None, None) => {}
             },
             Row::Notice(Notice::Link | Notice::SignInAgain) => self.ask_text(Question::Address),
             Row::Notice(Notice::Unreachable | Notice::Failed) => {
@@ -819,6 +858,7 @@ impl State {
         self.grid = Some(Grid {
             subject,
             series: Vec::new(),
+            parts: 0,
             waiting: true,
             trouble: None,
             focus: 0,
@@ -971,7 +1011,7 @@ fn walk(focus: usize, count: usize, columns: usize, button: Button) -> Option<us
         }
         // From above the last row, which may be shorter.
         Button::Down if focus / columns < last / columns => (focus + columns).min(last),
-        Button::Next if focus / columns < last / columns => (focus + 3 * columns).min(last),
+        Button::Next if focus / columns < last / columns => (focus + LEAP * columns).min(last),
         _ => return None,
     };
     (next <= last).then_some(next)

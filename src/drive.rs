@@ -2,6 +2,7 @@
 //! it is a series.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -81,7 +82,7 @@ impl Drives {
             find(root, root, 0, &mut folders);
         }
         // A drive that is unplugged is not held.
-        *lock(&self.opened) = None;
+        self.close();
         *lock(&self.folders) = Arc::new(folders);
     }
 
@@ -104,6 +105,11 @@ impl Drives {
                 }
             })?;
         Ok(())
+    }
+
+    /// Closes the book that was opened last: its drive can be unmounted.
+    pub fn close(&self) {
+        *lock(&self.opened) = None;
     }
 
     fn folders(&self) -> Arc<Folders> {
@@ -157,15 +163,23 @@ impl Drives {
         series
     }
 
-    /// Does something with a book, which stays open.
-    fn with<T>(&self, id: &str, act: impl FnOnce(&mut Archive) -> Result<T>) -> Result<T> {
+    fn path(&self, id: &str) -> Result<PathBuf> {
         let folders = self.folders();
         let mut books = folders.values().flat_map(|folder| &folder.books);
-        let path = &books.find(|book| book.id == id).ok_or(Error::Gone)?.path;
+        let book = books.find(|book| book.id == id).ok_or(Error::Gone)?;
+        Ok(book.path.clone())
+    }
+
+    /// Does something with the book that is read, which stays open.
+    fn with<T>(&self, id: &str, act: impl FnOnce(&mut Archive) -> Result<T>) -> Result<T> {
+        let path = self.path(id)?;
         let mut opened = lock(&self.opened);
         let archive = match &mut *opened {
-            Some((known, archive)) if known == path => archive,
-            opened => &mut opened.insert((path.clone(), Archive::open(path)?)).1,
+            Some((known, archive)) if *known == path => archive,
+            opened => {
+                let archive = Archive::open(&path)?;
+                &mut opened.insert((path, archive)).1
+            }
         };
         act(archive)
     }
@@ -187,10 +201,12 @@ fn find(root: &Path, directory: &Path, depth: usize, folders: &mut Folders) {
             continue;
         }
         // A link could lead back to where it is.
-        let is_directory = path.symlink_metadata().is_ok_and(|it| it.is_dir());
-        if is_directory {
+        let Ok(kind) = path.symlink_metadata().map(|it| it.file_type()) else {
+            continue;
+        };
+        if kind.is_dir() {
             directories.push(path);
-        } else if archive::is_book(&path) {
+        } else if kind.is_file() && archive::is_book(&path) {
             books.push(path);
         }
     }
@@ -257,7 +273,7 @@ fn add(root: &Path, directory: &Path, mut books: Vec<PathBuf>, folders: &mut Fol
                 books: vec![book(path.clone(), &title)],
                 title,
             };
-            folders.insert(format!("s-{}", id(&path)), folder);
+            put(folders, format!("s-{}", id(&path)), folder);
         }
         return;
     }
@@ -266,7 +282,25 @@ fn add(root: &Path, directory: &Path, mut books: Vec<PathBuf>, folders: &mut Fol
         books: books.into_iter().map(|path| book(path, &title)).collect(),
         title,
     };
-    folders.insert(id(directory), folder);
+    put(folders, id(directory), folder);
+}
+
+/// A series may be on two drives, with books on each. A book that is on both is
+/// the same.
+fn put(folders: &mut Folders, id: String, folder: Folder) {
+    let known = match folders.entry(id) {
+        Entry::Vacant(entry) => {
+            entry.insert(folder);
+            return;
+        }
+        Entry::Occupied(entry) => &mut entry.into_mut().books,
+    };
+    for book in folder.books {
+        if known.iter().all(|it| it.id != book.id) {
+            known.push(book);
+        }
+    }
+    known.sort_by(|a, b| naming::order(&name_of(&a.path), &name_of(&b.path)));
 }
 
 fn name_of(path: &Path) -> String {
@@ -340,7 +374,7 @@ impl Shelf for Drives {
         let folder = folders.get(id).ok_or(Error::Gone)?;
         let first = folder.books.first().ok_or(Error::Gone)?;
         // One damaged book does not hide the others.
-        let about = self.with(&first.id, Archive::about);
+        let about = Archive::open(&first.path).and_then(|mut book| book.about());
         let about = about.unwrap_or_else(|error| {
             warn!(%error, "a book tells nothing about itself");
             archive::About::default()
@@ -360,7 +394,7 @@ impl Shelf for Drives {
                 return Err(Error::Damaged("there is no picture in it".to_owned()));
             }
             Ok(Pages {
-                sizes: archive.sizes()?,
+                sizes: archive.sizes(),
                 flow: archive.about()?.flow,
             })
         })
@@ -372,11 +406,11 @@ impl Shelf for Drives {
 
     fn cover(&self, of: &Cover) -> Result<Vec<u8>> {
         match of {
-            Cover::Book(id) => self.page(id, 0),
+            Cover::Book(id) => Archive::open(&self.path(id)?)?.page(0),
             Cover::Series(id) => {
                 let folders = self.folders();
                 let folder = folders.get(id).ok_or(Error::Gone)?;
-                self.page(&folder.books.first().ok_or(Error::Gone)?.id, 0)
+                Archive::open(&folder.books.first().ok_or(Error::Gone)?.path)?.page(0)
             }
         }
     }
@@ -429,6 +463,27 @@ mod tests {
         let drives = Drives::new(0, Notes::open(state.join("places.json"))?);
         drives.show(&[root.to_owned()]);
         Ok(drives)
+    }
+
+    #[test]
+    fn a_series_may_be_on_two_drives() -> TestResult {
+        let (first, second, state) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        );
+        for (drive, number) in [(&first, 1), (&first, 3), (&second, 1), (&second, 2)] {
+            let path = drive.path().join(format!("Naruto/Naruto T0{number}.cbz"));
+            write_book(&path, &[("1.png", 20)])?;
+        }
+        let drives = Drives::new(0, Notes::open(state.path().join("places.json"))?);
+        drives.show(&[first.path().to_owned(), second.path().to_owned()]);
+        let series = drives.latest(None)?.series;
+        assert_eq!(series.len(), 1);
+        let books = drives.details(&series[0].key.id)?.books;
+        let numbers: Vec<&str> = books.iter().map(|book| &*book.name.number).collect();
+        assert_eq!(numbers, ["1", "2", "3"]);
+        Ok(())
     }
 
     #[test]

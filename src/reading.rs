@@ -332,7 +332,9 @@ impl Reading {
     /// A press that a button held down repeats.
     pub fn repeat(&mut self, Repeat { button, long }: Repeat) {
         match self.controls {
-            Some(control) if !self.has_ended => {
+            // Another book is only opened by a button that is pressed for it.
+            _ if self.has_ended => {}
+            Some(control) => {
                 self.press_controls(control, button, if long { LONG_STEP } else { 1 });
             }
             _ => self.press(button),
@@ -805,6 +807,21 @@ mod tests {
         manga.has_next = true;
         manga.press(Button::Confirm);
         assert_eq!(manga.take_wishes(), [Wish::Open(Beside::Next)]);
+    }
+
+    #[test]
+    fn a_button_that_is_held_stops_at_the_end() {
+        let mut manga = manga(4);
+        manga.has_next = true;
+        for _ in 0..50 {
+            manga.repeat(Repeat {
+                button: Button::Next,
+                long: true,
+            });
+        }
+        assert!(manga.has_ended());
+        let wishes = manga.take_wishes();
+        assert!(!wishes.contains(&Wish::Open(Beside::Next)) && !wishes.contains(&Wish::Leave));
     }
 
     #[test]

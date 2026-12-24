@@ -115,6 +115,7 @@ ListView {
             delegate: PagePicture {
                 required property int index
 
+                readonly property real above: page.y + y - root.contentY
                 readonly property real part: page.pictureHeight > 0 ? page.pieceHeight / page.pictureHeight * page.height : page.height
 
                 x: Math.round((root.width - width) / 2)
@@ -122,6 +123,7 @@ ListView {
                 width: root.stripWidth
                 height: Math.round(Math.min((index + 1) * part, page.height)) - y
                 metrics: root.metrics
+                near: above < 2 * root.height && above + height > -root.height
                 picture: page.about.picture ?? ""
                 wide: page.wide
                 rows: page.pictureHeight > 0 ? `/${index * page.pieceHeight}/${page.pieceHeight}` : ""

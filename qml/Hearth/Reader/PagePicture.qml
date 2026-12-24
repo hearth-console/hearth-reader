@@ -13,6 +13,8 @@ Item {
     required property int wide
     // Some of its rows, as `src/gallery.rs` reads them.
     property string rows
+    // Whether it is about to be seen: the others take no memory.
+    property bool near: true
 
     property string shownPicture
 
@@ -22,13 +24,16 @@ Item {
             image.source = "";
             shownPicture = picture;
         }
-        if (picture !== "" && wide > 0)
+        if (!near)
+            image.source = "";
+        else if (picture !== "" && wide > 0)
             image.source = `image://reader/${picture}${wide}${rows}`;
     }
 
     onPictureChanged: load()
     onWideChanged: load()
     onRowsChanged: load()
+    onNearChanged: load()
     Component.onCompleted: load()
 
     Image {

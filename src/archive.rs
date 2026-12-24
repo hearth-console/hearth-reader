@@ -10,7 +10,7 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::naming;
-use crate::shelf::{Error, Flow, Result, Size};
+use crate::shelf::{self, Error, Flow, Result, Size};
 
 /// The extensions of the files that are books, in small letters.
 const BOOKS: [&str; 2] = ["cbz", "zip"];
@@ -72,7 +72,11 @@ impl Archive {
         let (inside, names) = if path.is_dir() {
             let mut names = Vec::new();
             for entry in fs::read_dir(path)? {
-                names.extend(entry?.file_name().into_string().ok());
+                let entry = entry?;
+                // Something else than a file may never be read to its end.
+                if entry.file_type()?.is_file() {
+                    names.extend(entry.file_name().into_string().ok());
+                }
             }
             (Inside::Directory(path.to_owned()), names)
         } else {
@@ -97,11 +101,10 @@ impl Archive {
     }
 
     /// The size of each page, from the start of its file.
-    pub fn sizes(&mut self) -> Result<Vec<Option<Size>>> {
-        let pages = self.pages.clone();
-        let sizes = pages.iter().map(|name| match &mut self.inside {
-            Inside::Directory(directory) => Ok(size(File::open(directory.join(name))?)),
-            Inside::Zip(archive) => Ok(size(archive.by_name(name)?)),
+    pub fn sizes(&mut self) -> Vec<Option<Size>> {
+        let sizes = self.pages.iter().map(|name| match &mut self.inside {
+            Inside::Directory(directory) => size(File::open(directory.join(name)).ok()?),
+            Inside::Zip(archive) => size(archive.by_name(name).ok()?),
         });
         sizes.collect()
     }
@@ -147,7 +150,7 @@ fn size(file: impl Read) -> Option<Size> {
     file.take(HEAD).read_to_end(&mut head).ok()?;
     let reader = ImageReader::new(io::Cursor::new(head)).with_guessed_format();
     let (width, height) = reader.ok()?.into_dimensions().ok()?;
-    (width > 0 && height > 0).then_some(Size { width, height })
+    Size::new(width, height)
 }
 
 /// Reads a `ComicInfo.xml`
@@ -180,12 +183,8 @@ fn about(xml: &[u8]) -> About {
                 let value = text.trim();
                 match within.as_slice() {
                     b"Writer" | b"Penciller" => {
-                        for name in value.split(',').map(str::trim) {
-                            // One who both wrote and drew it is there twice.
-                            if !name.is_empty() && !about.authors.iter().any(|it| it == name) {
-                                about.authors.push(name.to_owned());
-                            }
-                        }
+                        let names = value.split(',').map(|name| name.trim().to_owned());
+                        about.authors = shelf::authors(about.authors.into_iter().chain(names));
                     }
                     b"Summary" => about.summary = value.to_owned(),
                     b"Manga" => {

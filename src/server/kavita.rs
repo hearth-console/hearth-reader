@@ -28,10 +28,11 @@ const MANGA: u32 = 0;
 const NO_NUMBER: f64 = -100_000.0;
 const SPECIAL: f64 = 100_000.0;
 
-pub(super) fn answers(site: &Site) -> Result<bool> {
+pub(super) fn answers(site: &Site) -> Result<Option<String>> {
     let answer = probe(site, "api/Health")?;
     // In quotes or not, as it takes the request for one of JSON or of text.
-    Ok(answer.is_some_and(|answer| matches!(&*answer, b"Ok" | b"\"Ok\"")))
+    let health = answer.filter(|(_, answer)| matches!(&**answer, b"Ok" | b"\"Ok\""));
+    Ok(health.map(|(address, _)| address))
 }
 
 /// The key that the server gave to this reader.
@@ -392,16 +393,10 @@ impl Shelf for Kavita {
         let series: SeriesDto = self.site.get(&format!("api/Series/{id}"), &[])?;
         let about: Metadata = self.site.get("api/Series/metadata", &[("seriesId", id)])?;
         let (books, library) = self.books(&series)?;
-        let mut authors: Vec<String> = Vec::new();
-        for Person { name } in about.writers.into_iter().chain(about.pencillers) {
-            // One who both wrote and drew it is there twice.
-            if !authors.contains(&name) {
-                authors.push(name);
-            }
-        }
+        let people = about.writers.into_iter().chain(about.pencillers);
         Ok(Details {
             series: self.one(series.id, series.title()),
-            authors,
+            authors: shelf::authors(people.map(|person| person.name)),
             summary: about.summary.unwrap_or_default(),
             flow: (library == MANGA).then_some(Flow::RightToLeft),
             books,
@@ -412,9 +407,7 @@ impl Shelf for Kavita {
         let chapter = book_id(book)?.chapter.to_string();
         let query = [("chapterId", &*chapter), ("extractPdf", "true")];
         let sizes: Vec<Dimension> = self.site.get("api/Reader/file-dimensions", &query)?;
-        let size = |Dimension { width, height }| {
-            (width > 0 && height > 0).then_some(Size { width, height })
-        };
+        let size = |Dimension { width, height }| Size::new(width, height);
         Ok(Pages {
             sizes: sizes.into_iter().map(size).collect(),
             flow: None,

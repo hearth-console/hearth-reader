@@ -1,6 +1,7 @@
 //! What is remembered of each book or series, from one run to the next.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::io;
 use std::path::PathBuf;
 
@@ -20,8 +21,8 @@ pub struct Notes<T> {
 }
 
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
-    /// The notes kept in `file`, which is written with the first one. None are
-    /// left in a damaged file.
+    /// The notes kept in `file`, which is written with the first one. A damaged
+    /// file is set aside, and leaves none.
     pub fn open(file: PathBuf) -> io::Result<Self> {
         let notes = match files::read(&file) {
             Err(error)
@@ -30,7 +31,9 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
                     io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
                 ) =>
             {
-                warn!(%error, "what was remembered is lost");
+                let aside = file.with_extension("damaged");
+                warn!(%error, ?aside, "what was remembered cannot be read");
+                fs::rename(&file, aside)?;
                 BTreeMap::new()
             }
             read => read?.unwrap_or_default(),
@@ -42,41 +45,25 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
         })
     }
 
-    pub fn of(&self, title: &str) -> Option<T> {
-        self.notes.get(title).cloned()
+    pub fn of(&self, name: &str) -> Option<T> {
+        self.notes.get(name).cloned()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &T)> {
-        self.notes
-            .iter()
-            .map(|(title, note)| (title.as_str(), note))
+    pub fn all(&self) -> BTreeMap<String, T> {
+        self.notes.clone()
     }
 
-    pub fn keep(&mut self, title: &str, note: T) -> io::Result<()> {
-        if self.is_written && self.notes.get(title) == Some(&note) {
+    pub fn keep(&mut self, name: &str, note: T) -> io::Result<()> {
+        if self.is_written && self.notes.get(name) == Some(&note) {
             return Ok(());
         }
-        self.notes.insert(title.to_owned(), note);
+        self.notes.insert(name.to_owned(), note);
         self.write()
     }
 
-    pub fn forget(&mut self, title: &str) -> io::Result<()> {
-        self.notes.remove(title);
+    pub fn forget(&mut self, name: &str) -> io::Result<()> {
+        self.notes.remove(name);
         self.write()
-    }
-
-    /// Changes a note without writing it: that is left to who has a
-    /// [`Self::copy`].
-    pub fn put(&mut self, title: &str, note: Option<T>) {
-        match note {
-            Some(note) => self.notes.insert(title.to_owned(), note),
-            None => self.notes.remove(title),
-        };
-    }
-
-    /// The file, and what it has to hold.
-    pub fn copy(&self) -> (PathBuf, BTreeMap<String, T>) {
-        (self.file.clone(), self.notes.clone())
     }
 
     fn write(&mut self) -> io::Result<()> {
@@ -89,8 +76,6 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -101,16 +86,16 @@ mod tests {
         let file = directory.path().join("state/places.json");
 
         let mut places = Notes::open(file.clone())?;
-        assert_eq!(places.of("film"), None);
-        places.keep("film", 100.0)?;
-        places.keep("film", 252.3)?;
+        assert_eq!(places.of("book"), None);
+        places.keep("book", 100.0)?;
+        places.keep("book", 252.3)?;
         places.keep("other", 10.0)?;
 
         let mut places = Notes::open(file.clone())?;
-        assert_eq!(places.of("film"), Some(252.3));
-        places.forget("film")?;
+        assert_eq!(places.of("book"), Some(252.3));
+        places.forget("book")?;
         let places = Notes::open(file)?;
-        assert_eq!(places.of("film"), None);
+        assert_eq!(places.of("book"), None);
         assert_eq!(places.of("other"), Some(10.0));
         Ok(())
     }
@@ -125,21 +110,23 @@ mod tests {
             notes: BTreeMap::new(),
             is_written: true,
         };
-        assert!(places.keep("film", 100.0).is_err());
+        assert!(places.keep("book", 100.0).is_err());
         fs::remove_file(&state)?;
-        places.keep("film", 100.0)?;
-        assert_eq!(Notes::open(places.file)?.of("film"), Some(100.0));
+        places.keep("book", 100.0)?;
+        assert_eq!(Notes::open(places.file)?.of("book"), Some(100.0));
         Ok(())
     }
 
     #[test]
     fn a_damaged_file_does_not_last() -> TestResult {
         let directory = tempfile::tempdir()?;
-        for damaged in ["{\"film", "[]"] {
+        for damaged in ["{\"book", "[]"] {
             let file = directory.path().join("places.json");
             fs::write(&file, damaged)?;
-            Notes::open(file.clone())?.keep("film", 100.0)?;
-            assert_eq!(Notes::open(file)?.of("film"), Some(100.0));
+            Notes::open(file.clone())?.keep("book", 100.0)?;
+            assert_eq!(Notes::open(file)?.of("book"), Some(100.0));
+            let aside = directory.path().join("places.damaged");
+            assert_eq!(fs::read_to_string(aside)?, damaged);
         }
         Ok(())
     }

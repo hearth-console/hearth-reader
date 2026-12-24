@@ -11,22 +11,22 @@ use tracing::warn;
 
 use crate::drive::Place;
 use crate::files;
+use crate::marks::Marks;
 use crate::notes::Notes;
 use crate::reading::Habit;
 use crate::server::{self, Account};
-use crate::shelf::{self, Key, Progress, ShelfId};
+use crate::shelf::{self, Progress, ShelfId};
 use crate::shelves::Shelves;
-use crate::state::{HomeRows, News, Order, Preferences};
+use crate::state::{DRIVES, HomeRows, News, Order, Preferences};
 
 /// How many orders are performed at once.
 const WORKERS: usize = 3;
-/// When to tell a server again what it did not hear.
-const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 const ACCOUNT: &str = "account.json";
 const PREFERENCES: &str = "preferences.json";
 const PLACES: &str = "places.json";
 const HABITS: &str = "habits.json";
+const MARKS: &str = "marks.json";
 
 /// Passes the news to the window; false once it has closed.
 pub type Tell = Arc<dyn Fn(News) -> bool + Send + Sync>;
@@ -56,6 +56,11 @@ impl Kept {
     pub fn habits(&self) -> io::Result<Notes<Habit>> {
         Notes::open(self.0.join(HABITS))
     }
+
+    /// What the server has not heard yet.
+    fn marks(&self) -> io::Result<Notes<Progress>> {
+        Notes::open(self.0.join(MARKS))
+    }
 }
 
 /// How long the application waits for the last marks before it closes.
@@ -66,7 +71,7 @@ pub struct Workers {
     slow: Sender<Order>,
     /// What is written, in its order; `None` once it closes.
     writer: Option<Sender<Order>>,
-    /// Closed once all is written.
+    /// Closed once all is written, and told to the server.
     written: Receiver<()>,
 }
 
@@ -84,6 +89,16 @@ impl Workers {
         habits: Notes<Habit>,
         tell: Tell,
     ) -> io::Result<Self> {
+        let (writes, written) = mpsc::channel();
+        let heard = Arc::clone(&tell);
+        let marks = Marks::open(
+            kept.marks()?,
+            Arc::clone(&shelves),
+            Box::new(move || {
+                heard(News::Settled);
+            }),
+            writes,
+        )?;
         let desk = Arc::new(Desk {
             shelves,
             kept,
@@ -105,13 +120,9 @@ impl Workers {
                 })?;
         }
         let (writer, orders) = mpsc::channel();
-        let (writes, written) = mpsc::channel();
         thread::Builder::new()
             .name("writer".to_owned())
-            .spawn(move || {
-                desk.write(&orders);
-                drop(writes);
-            })?;
+            .spawn(move || desk.write(&orders, &marks))?;
         Ok(Self {
             slow,
             writer: Some(writer),
@@ -137,7 +148,7 @@ impl Drop for Workers {
     fn drop(&mut self) {
         self.writer = None;
         if self.written.recv_timeout(CLOSE_WITHIN) == Err(RecvTimeoutError::Timeout) {
-            warn!("the last page read may not be kept");
+            warn!("the server will be told at the next start where the reader is");
         }
     }
 }
@@ -179,18 +190,21 @@ impl Desk {
             }
             Order::Pages { book, series } => {
                 let pages = shelf(book.shelf).and_then(|it| it.pages(&book.id));
-                let habit = self.habits().of(&self.shelves.lasting_name(&series));
+                let name = self.shelves.lasting_name(&series);
+                let habit = name.and_then(|name| self.habits().of(&name));
                 News::Pages(book, pages.map(|pages| (pages, habit.unwrap_or_default())))
             }
-            Order::Find(address) => News::Found(server::find(&address)),
+            Order::Find { request, address } => News::Found(request, server::find(&address)),
             Order::SignIn {
+                request,
                 found,
                 name,
                 password,
-            } => News::SignedIn(server::sign_in(&found, &name, &password).map(|account| {
+            } => News::SignedIn(request, server::sign_in(&found, &name, &password.0)),
+            Order::Link(account) => {
                 self.keep(ACCOUNT, &Some(&account));
-                (self.shelves.link(&account), account)
-            })),
+                News::Linked(self.shelves.link(&account), account)
+            }
             Order::SignOut => {
                 self.shelves.unlink();
                 self.keep(ACCOUNT, &None::<Account>);
@@ -203,17 +217,25 @@ impl Desk {
     fn home(&self, id: ShelfId) -> shelf::Result<HomeRows> {
         let shelf = self.shelves.of(id)?;
         let started = shelf.started()?;
-        let libraries = shelf.libraries()?;
-        let latest = if libraries.is_empty() {
-            vec![(None, shelf.latest(None)?)]
-        } else {
-            let latest = libraries.into_iter().map(|library| {
-                let series = shelf.latest(Some(&library.id))?;
-                Ok((Some(library), series))
-            });
-            latest.collect::<shelf::Result<_>>()?
-        };
-        Ok(HomeRows { started, latest })
+        if id == DRIVES {
+            let latest = vec![(None, shelf.latest(None)?)];
+            return Ok(HomeRows { started, latest });
+        }
+        let mut latest = Vec::new();
+        let mut failure = None;
+        for library in shelf.libraries()? {
+            match shelf.latest(Some(&library.id)) {
+                Ok(series) => latest.push((Some(library), series)),
+                Err(error) => {
+                    warn!(%error, "a library of the server is not shown");
+                    failure = Some(error);
+                }
+            }
+        }
+        match failure {
+            Some(error) if latest.is_empty() => Err(error),
+            _ => Ok(HomeRows { started, latest }),
+        }
     }
 
     /// What all the shelves have; a failure only when none answers.
@@ -238,54 +260,37 @@ impl Desk {
         }
     }
 
-    /// Tells the shelves where the reader is, and writes the choices. Pages are
-    /// turned faster than a server answers: only the last mark of a book counts.
-    fn write(&self, orders: &Receiver<Order>) {
-        let mut marks: Vec<(Key, Progress)> = Vec::new();
-        loop {
-            let first = if marks.is_empty() {
-                orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                orders.recv_timeout(RETRY_AFTER)
-            };
-            let first = match first {
-                Ok(order) => Some(order),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            };
-            let mut is_settled = false;
-            for order in first.into_iter().chain(orders.try_iter()) {
-                match order {
-                    Order::Mark(book, progress) => {
-                        marks.retain(|(marked, _)| *marked != book);
-                        marks.push((book, progress));
-                    }
-                    Order::Habit(series, habit) => {
-                        let name = self.shelves.lasting_name(&series);
-                        if let Err(error) = self.habits().keep(&name, habit) {
-                            warn!(%error, "this will have to be chosen again");
-                        }
-                    }
-                    Order::Keep(kept) => self.keep(PREFERENCES, &kept),
-                    Order::Settle => is_settled = true,
-                    _ => {}
+    /// Writes where the reader is, and what they chose.
+    fn write(&self, orders: &Receiver<Order>, marks: &Marks) {
+        for order in orders {
+            let written = match order {
+                Order::Mark(book, progress) if book.shelf == DRIVES => {
+                    let drives = self.shelves.of(DRIVES);
+                    drives.and_then(|drives| drives.mark(&book.id, progress))
                 }
-            }
-            marks.retain(|(book, progress)| self.is_unheard(book, *progress));
-            if is_settled {
-                (self.tell)(News::Settled);
-            }
-        }
-    }
-
-    /// Marks a book, and tells whether to try again later.
-    fn is_unheard(&self, book: &Key, progress: Progress) -> bool {
-        let shelf = self.shelves.of(book.shelf);
-        match shelf.and_then(|shelf| shelf.mark(&book.id, progress)) {
-            Ok(()) => false,
-            Err(error) => {
-                warn!(%error, "the place in a book is not kept");
-                matches!(error, shelf::Error::Server(server::Error::Unreachable(_)))
+                Order::Mark(book, progress) => self
+                    .shelves
+                    .lasting_name(&book)
+                    .ok_or(shelf::Error::Gone)
+                    .and_then(|name| Ok(marks.keep(&name, progress)?)),
+                Order::Habit(series, habit) => self
+                    .shelves
+                    .lasting_name(&series)
+                    .ok_or(shelf::Error::Gone)
+                    .and_then(|name| Ok(self.habits().keep(&name, habit)?)),
+                Order::Keep(preferences) => {
+                    self.keep(PREFERENCES, &preferences);
+                    Ok(())
+                }
+                Order::Settle => {
+                    self.shelves.close_books();
+                    (self.tell)(News::Settled);
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(error) = written {
+                warn!(%error, "what the reader did last is not kept");
             }
         }
     }

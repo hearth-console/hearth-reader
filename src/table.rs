@@ -17,7 +17,7 @@ use crate::gallery::Gallery;
 use crate::notes::Notes;
 use crate::reading::Habit;
 use crate::shelves::Shelves;
-use crate::state::{News, Page, Preferences, State};
+use crate::state::{DRIVES, News, Page, Preferences, State};
 use crate::worker::{Kept, Tell, Workers};
 
 /// How many spreads after the one that is seen are read before they are asked
@@ -40,6 +40,8 @@ pub struct Table {
     /// Whether a finger acted last, and not a button.
     pub touch: bool,
     buttons: Buttons,
+    /// Those that are held on the keyboard.
+    keys: Vec<Button>,
     started: Instant,
     drives: Arc<Drives>,
     shelves: Arc<Shelves>,
@@ -73,6 +75,7 @@ impl Table {
             hand: Hand::default(),
             touch: false,
             buttons: Buttons::default(),
+            keys: Vec::new(),
             started: Instant::now(),
             drives,
             shelves,
@@ -137,6 +140,11 @@ impl Table {
     }
 
     pub fn learn(&mut self, news: News) {
+        if matches!(news, News::Drives)
+            && let Some(gallery) = &self.gallery
+        {
+            gallery.forget(DRIVES);
+        }
         self.state.learn(news);
         self.obey();
     }
@@ -149,6 +157,9 @@ impl Table {
                 Outcome::Nothing
             }
             Heard::Button(device, Change::Pressed(button)) => {
+                if device == Device::Keyboard {
+                    self.keys.push(button);
+                }
                 if self.buttons.press(device, button, now) {
                     self.act(device, button)
                 } else {
@@ -156,6 +167,9 @@ impl Table {
                 }
             }
             Heard::Button(device, Change::Released(button)) => {
+                if device == Device::Keyboard {
+                    self.keys.retain(|key| *key != button);
+                }
                 self.state.release(button);
                 // The keyboard shows what is held.
                 let released = self.type_in(Input::Released(key(button)));
@@ -166,6 +180,17 @@ impl Table {
                 }
             }
         }
+    }
+
+    /// The keyboard goes to another window: the releases of its keys will not
+    /// come, and they are not meant to do anything here.
+    pub fn let_keys_go(&mut self) {
+        let now = self.started.elapsed();
+        for button in std::mem::take(&mut self.keys) {
+            self.state.release(button);
+            self.buttons.release(Device::Keyboard, button, now);
+        }
+        self.type_in(Input::ReleaseAll);
     }
 
     /// Gives what the reader does to the on-screen keyboard, if it is there.

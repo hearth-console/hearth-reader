@@ -24,10 +24,6 @@
         <translation>Komga ou Kavita. Par exemple&#xa0;: 192.168.1.20</translation>
     </message>
     <message>
-        <source>On Komga, it is an email address.</source>
-        <translation>Sur Komga, c’est une adresse e-mail.</translation>
-    </message>
-    <message>
         <source>The one you use on %1.</source>
         <extracomment>%1 is the kind of the server: &quot;Kavita&quot;.</extracomment>
         <translation>Celui que vous utilisez sur %1.</translation>
@@ -67,6 +63,11 @@
     <message>
         <source>Back</source>
         <translation>Retour</translation>
+    </message>
+    <message>
+        <source>On %1, it is an email address.</source>
+        <extracomment>%1 is the kind of the server: &quot;Komga&quot;.</extracomment>
+        <translation>Sur %1, c’est une adresse e-mail.</translation>
     </message>
 </context>
 <context>

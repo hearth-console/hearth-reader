@@ -245,10 +245,16 @@ pub mod ffi {
 
         #[qinvokable]
         fn resize(self: Pin<&mut Reader>, width: f64, height: f64);
+
         /// How many cards the page that is seen has side by side.
         #[qinvokable]
         #[cxx_name = "setColumns"]
         fn set_columns(self: Pin<&mut Reader>, columns: i32);
+
+        /// The same for the series of the drives, on the home screen.
+        #[qinvokable]
+        #[cxx_name = "setColumnsAtHome"]
+        fn set_columns_at_home(self: Pin<&mut Reader>, columns: i32);
 
         #[qsignal]
         fn changed(self: Pin<&mut Reader>);
@@ -488,8 +494,9 @@ impl Reader {
         self.type_in(Input::Cancel);
     }
 
-    pub fn let_keys_go(self: Pin<&mut Self>) {
-        self.type_in(Input::ReleaseAll);
+    pub fn let_keys_go(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().table.let_keys_go();
+        self.show();
     }
 
     fn type_in(mut self: Pin<&mut Self>, input: Input) {
@@ -564,6 +571,10 @@ impl Reader {
     pub fn set_columns(mut self: Pin<&mut Self>, columns: i32) {
         let mut reader = self.as_mut().rust_mut();
         reader.table.state.set_columns(index(columns));
+    }
+
+    pub fn set_columns_at_home(self: Pin<&mut Self>, columns: i32) {
+        self.adapt(|state| state.set_columns_at_home(index(columns)));
     }
 
     fn touch_pages(self: Pin<&mut Self>, act: impl FnOnce(&mut Reading)) {

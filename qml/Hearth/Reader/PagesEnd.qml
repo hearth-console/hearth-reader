@@ -54,6 +54,7 @@ Item {
             metrics: root.metrics
             card: root.view.next ?? ({})
             focused: false
+            gesturePolicy: TapHandler.ReleaseWithinBounds
             title: Words.book(card.name)
             onChosen: root.reader.choose(0, 0)
         }

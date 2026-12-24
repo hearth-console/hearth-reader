@@ -40,7 +40,7 @@ Item {
         visible: !root.view.waiting && root.view.count === 0
         metrics: root.metrics
         color: Tokens.textSecondary
-        text: Words.trouble(root.view.trouble ?? "") || qsTr("No comic was found.")
+        text: Words.trouble(root.view.trouble ?? "") || qsTr("Nothing matches.")
     }
 
     CoverGrid {

@@ -202,7 +202,7 @@ Item {
         about: Reading.Quitting
         title: qsTr("Quit Hearth Reader?")
         details: qsTr("Your place in each book is kept.")
-        answers: [qsTr("Stay"), qsTr("Quit")]
+        answers: [qsTr("Cancel"), qsTr("Quit")]
     }
 
     Question {
@@ -210,8 +210,8 @@ Item {
         title: qsTr("Sign out of your server?")
         details: {
             if (root.reader.settings.isToldPlaces)
-                return qsTr("Your comics stay there, and your place in each of them too. Those kept on this device are removed from it.");
-            return qsTr("Your comics stay there. Your place in each of them, and those kept on this device, are removed from it.");
+                return qsTr("Your comics stay on the server, and your place in each of them too. The downloads are removed.");
+            return qsTr("Your comics stay on the server. Your place in each of them and the downloads are removed.");
         }
         answers: [qsTr("Cancel"), qsTr("Sign out")]
     }
@@ -225,15 +225,47 @@ Item {
         details: ""
         answers: {
             const mark = book.finished ? qsTr("Mark as unread") : qsTr("Mark as read");
-            if (!root.reader.series.hasCopies)
+            if (root.reader.series.copies === undefined)
                 return [qsTr("Close"), mark];
-            const keep = book.copy === undefined ? qsTr("Keep on this device") : qsTr("Remove from this device");
-            if (book.copy !== "failed")
-                return [qsTr("Close"), mark, keep];
-            //: To copy a book to this device, after it failed.
-            const again = qsTr("Try to keep it again");
-            return [qsTr("Close"), mark, keep, again];
+            switch (book.copy) {
+            case undefined:
+                //: Copies a book from its server.
+                return [qsTr("Close"), mark, qsTr("Download")];
+            case "whole":
+                return [qsTr("Close"), mark, qsTr("Remove the download")];
+            case "failed":
+                //: After the download of a book failed.
+                return [qsTr("Close"), mark, qsTr("Cancel the download"), qsTr("Download again")];
+            default:
+                return [qsTr("Close"), mark, qsTr("Cancel the download")];
+            }
         }
+    }
+
+    component Removal: Question {
+        required property int books
+
+        // Kept while the dialog fades out.
+        property int count: 0
+
+        onShownChanged: if (shown)
+            count = books
+        title: qsTr("Remove the download of %n book(s)?", "", count)
+        details: qsTr("To read away from home, download again.")
+        answers: [
+            qsTr("Cancel"),
+            //: Removes the download.
+            qsTr("Remove")]
+    }
+
+    Removal {
+        about: Reading.RemovingSeries
+        books: root.reader.series.whole ?? 0
+    }
+
+    Removal {
+        about: Reading.RemovingBook
+        books: 1
     }
 
     Question {
@@ -245,7 +277,7 @@ Item {
 
     Question {
         about: Reading.Unreachable
-        title: qsTr("Your comic server isn't answering.")
+        title: qsTr("The comic server isn't answering.")
         details: qsTr("Check that it is turned on, and on the same network.")
         answers: [qsTr("Close")]
     }

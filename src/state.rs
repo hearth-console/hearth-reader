@@ -196,8 +196,24 @@ pub enum Dialog {
     Book {
         on_server: bool,
     },
+    /// Whether copies are to be removed from this device: those of the series that
+    /// is open, or that of the book that has the focus.
+    Removal {
+        of_series: bool,
+    },
     /// The book cannot be opened, which is all there is to say.
     Unreadable(Unreadable),
+}
+
+/// The copies of the books of a series that are left to read, or of all of them
+/// once there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copies {
+    /// Some were not asked for.
+    Missing,
+    /// All were asked for, and some are not there yet.
+    Pending,
+    Whole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +224,11 @@ pub enum Unreadable {
 }
 
 impl Dialog {
+    /// Whether it is about the book that has the focus.
+    fn is_about_book(self) -> bool {
+        matches!(self, Self::Book { .. } | Self::Removal { of_series: false })
+    }
+
     /// What leads from a button to the one before, and to the one after: they are
     /// one under the other when they are choices, and not an answer.
     fn ways(self) -> (Button, Button) {
@@ -573,8 +594,7 @@ impl State {
                 });
                 let last = details.books.len().checked_sub(1);
                 if page.focus.is_some() && same.is_none() {
-                    self.dialog
-                        .take_if(|(dialog, _)| matches!(dialog, Dialog::Book { .. }));
+                    self.dialog.take_if(|(dialog, _)| dialog.is_about_book());
                 }
                 page.focus = same.or(page.focus.and_then(|focus| Some(focus.min(last?))));
                 page.series = details.series.clone();
@@ -1092,7 +1112,6 @@ impl State {
                     self.open(book);
                 }
             }
-            (Button::Action, Some(focus)) => self.toggle_read(focus),
             (Button::Down, None) if count > 0 => page.focus = Some(0),
             (Button::Up, Some(focus)) if focus < columns => page.focus = None,
             (_, Some(focus)) => match walk(focus, count, columns, button) {
@@ -1127,26 +1146,45 @@ impl State {
         left.map(|book| book.key.clone()).collect()
     }
 
-    /// Whether the books that are left to read are on this device, or will be.
-    pub fn is_series_copied(&self) -> bool {
-        self.to_copy().is_empty()
+    /// The books of the series that is open which have a copy like this.
+    fn copied(&self, is_like: impl Fn(Copy) -> bool) -> Vec<shelf::Key> {
+        let details = self.series.as_ref().and_then(|page| page.details.as_ref());
+        let keys = details.into_iter().flat_map(|details| &details.books);
+        let copied = keys.filter(|book| self.copy(&book.key).is_some_and(&is_like));
+        copied.map(|book| book.key.clone()).collect()
     }
 
-    /// Keeps the series on this device, or removes it.
-    fn toggle_copies(&mut self) {
-        let left = self.to_copy();
-        if left.is_empty() {
-            self.uncopy_series();
+    /// Of the series that is open.
+    pub fn copies(&self) -> Copies {
+        if !self.to_copy().is_empty() {
+            Copies::Missing
+        } else if !self.copied(|copy| copy != Copy::Whole).is_empty() {
+            Copies::Pending
         } else {
-            self.copy_books(left);
+            Copies::Whole
+        }
+    }
+
+    /// How many books of the series that is open are whole on this device.
+    pub fn whole_copies(&self) -> usize {
+        self.copied(|copy| copy == Copy::Whole).len()
+    }
+
+    /// Copies the series to this device, gives up what is not there yet, or asks
+    /// whether to remove it.
+    fn toggle_copies(&mut self) {
+        match self.copies() {
+            Copies::Missing => self.copy_books(self.to_copy()),
+            Copies::Pending => self.uncopy(self.copied(|copy| copy != Copy::Whole)),
+            Copies::Whole => self.ask(Dialog::Removal { of_series: true }),
         }
     }
 
     fn toggle_copy(&mut self, book: shelf::Key) {
-        if self.copy(&book).is_none() {
-            self.copy_books(vec![book]);
-        } else {
-            self.uncopy(vec![book]);
+        match self.copy(&book) {
+            None => self.copy_books(vec![book]),
+            Some(Copy::Whole) => self.ask(Dialog::Removal { of_series: false }),
+            Some(_) => self.uncopy(vec![book]),
         }
     }
 
@@ -1243,7 +1281,7 @@ impl State {
             copy == Some(Copy::Failed)
         };
         match dialog {
-            Dialog::Quit | Dialog::SignOut => 2,
+            Dialog::Quit | Dialog::SignOut | Dialog::Removal { .. } => 2,
             Dialog::Book { on_server: true } => 3 + usize::from(is_failed()),
             Dialog::Book { on_server: false } => 2,
             Dialog::Unreadable(_) => 1,
@@ -1267,6 +1305,10 @@ impl State {
                         self.home.arrange(&self.shelves());
                         self.edition = self.edition.wrapping_add(1);
                         self.orders.push(Order::SignOut);
+                    }
+                    Dialog::Removal { of_series: true } if focus == 1 => self.uncopy_series(),
+                    Dialog::Removal { of_series: false } if focus == 1 => {
+                        self.uncopy(self.book_with_focus().into_iter().collect());
                     }
                     Dialog::Book { .. } => {
                         let index = self.series.as_ref().and_then(|page| page.focus);

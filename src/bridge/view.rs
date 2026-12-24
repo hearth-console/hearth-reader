@@ -8,7 +8,7 @@ use crate::reading::{Beside, Control, Display};
 use crate::server::{self, Account};
 use crate::shelf::{Book, CategoryKind, Cover, Series};
 use crate::spread::{Placed, USUAL};
-use crate::state::{Featured, Notice, Question, Row, State, Subject, Top, Trouble};
+use crate::state::{Copies, Featured, Notice, Question, Row, State, Subject, Top, Trouble};
 
 /// The `row` that has the focus, -1 for the buttons at the top, whose own is at
 /// `top`, one of so many `tops`; the `count` of the rows, and whether there may be
@@ -133,7 +133,8 @@ pub fn grid_card(state: &State, index: usize) -> Described {
 
 /// The series that is open: what tells about it, the `count` of its books, the
 /// one that has the `focus`, -1 for the `button`s, and the `next` one to read;
-/// whether it `hasCopies` on this device, is `copied`, and `lacksRoom` for it.
+/// whether it can have copies on this device, how far these `copies` are if so, how
+/// many are `whole`, and whether it `lacksRoom` for them.
 pub fn series_page(state: &State) -> Described {
     let Some(page) = state.series() else {
         return Described::default().number("count", 0).with("focus", &-1);
@@ -142,8 +143,8 @@ pub fn series_page(state: &State) -> Described {
     let described = series(&page.series)
         .with("focus", &focus.unwrap_or(-1))
         .number("button", page.button)
-        .with("hasCopies", &page.has_copies())
-        .with("copied", &state.is_series_copied())
+        .text_if("copies", page.has_copies().then(|| copies(state.copies())))
+        .number("whole", state.whole_copies())
         .with("lacksRoom", &state.lacks_room())
         .with(
             "waiting",
@@ -161,6 +162,14 @@ pub fn series_page(state: &State) -> Described {
     match details.next().and_then(|next| details.books.get(next)) {
         Some(next) => described.object("next", book(next)),
         None => described,
+    }
+}
+
+fn copies(copies: Copies) -> &'static str {
+    match copies {
+        Copies::Missing => "missing",
+        Copies::Pending => "pending",
+        Copies::Whole => "whole",
     }
 }
 

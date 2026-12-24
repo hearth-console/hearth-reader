@@ -12,4 +12,14 @@
         </translation>
     </message>
 </context>
+<context>
+    <name>Main</name>
+    <message numerus="yes">
+        <source>Remove the download of %n book(s)?</source>
+        <translation>
+            <numerusform>Remove the download of %n book?</numerusform>
+            <numerusform>Remove the download of %n books?</numerusform>
+        </translation>
+    </message>
+</context>
 </TS>

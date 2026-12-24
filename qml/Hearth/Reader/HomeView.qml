@@ -27,10 +27,10 @@ Item {
             return Words.onDrives();
         case "copies":
             //: Comics of a server that can be read without it.
-            return qsTr("On this device");
+            return qsTr("Downloaded");
         case "new":
             //: The last comics of a library of the server. %1 is its name.
-            return qsTr("New in %1").arg(row.name);
+            return qsTr("Recently added: %1").arg(row.name);
         case "category":
             return row.name;
         default:

@@ -47,7 +47,8 @@ Item {
     HintBar {
         id: bar
 
-        visible: !root.reader.touch
+        // A dialog has its own.
+        visible: !root.reader.touch && root.reader.over === Reading.NothingOver
         anchors.right: parent.right
         anchors.rightMargin: root.metrics.marginX
         metrics: root.metrics

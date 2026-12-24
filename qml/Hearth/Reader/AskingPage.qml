@@ -18,11 +18,11 @@ Item {
     function title(): string {
         switch (view.question) {
         case "address":
-            return qsTr("Address of your server");
+            return qsTr("What is the address of your server?");
         case "name":
-            return qsTr("Name of your account");
+            return qsTr("What is the name of your account?");
         case "password":
-            return qsTr("Password");
+            return qsTr("What is the password?");
         case "search":
             return qsTr("Search for a series");
         default:
@@ -33,7 +33,7 @@ Item {
     function help(): string {
         switch (view.question) {
         case "address":
-            return qsTr("Komga, Kavita, or an OPDS catalogue. For example: 192.168.1.20");
+            return qsTr("Komga, Kavita or an OPDS catalogue, such as 192.168.1.5 or comics.example.org");
         case "name":
             if (view.byMail)
                 //: %1 is the kind of the server: "Komga".

@@ -315,7 +315,7 @@ fn the_focus_stays_on_its_series_when_others_come() {
 }
 
 #[test]
-fn a_series_of_a_server_is_kept_on_this_device() -> TestResult {
+fn a_series_of_a_server_is_copied_to_this_device() -> TestResult {
     let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
     let latest = row(
         Some(library("Comics")),
@@ -358,14 +358,14 @@ fn a_series_of_a_server_is_kept_on_this_device() -> TestResult {
     let copy = Order::Copy(details.clone(), keys(&[2, 3]));
     assert_eq!(state.take_orders(), [copy]);
     assert_eq!(state.copy(&keys(&[2])[0]), Some(Copy::Waiting));
-    assert!(state.is_series_copied());
+    assert_eq!(state.copies(), Copies::Pending);
 
     // One of them is not, after all.
     state.choose_long(1);
     state.choose(0, 2);
     let uncopy = Order::Uncopy(id(SERVER, "Asterix"), keys(&[2]));
     assert_eq!(state.take_orders(), [uncopy]);
-    assert!(!state.is_series_copied());
+    assert_eq!(state.copies(), Copies::Missing);
 
     // Another could not be copied: it is tried again, or removed.
     let mut copied = Copied::default();
@@ -392,6 +392,69 @@ fn a_series_of_a_server_is_kept_on_this_device() -> TestResult {
     without.books.remove(1);
     describe(&mut state, Ok(without));
     assert_eq!(state.dialog(), None);
+    Ok(())
+}
+
+#[test]
+fn a_copy_that_is_whole_is_removed_once_it_is_agreed() -> TestResult {
+    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
+    let latest = row(
+        Some(library("Comics")),
+        vec![series(SERVER, "Asterix")],
+        false,
+    );
+    let rows = HomeRows {
+        started: Vec::new(),
+        latest: vec![latest],
+    };
+    bring(&mut state, SERVER, Ok(rows));
+    press(&mut state, &[Button::Confirm]);
+    let key = |number: usize| id(SERVER, &format!("Asterix {number}"));
+    let volume = |number| Book {
+        key: key(number),
+        series: id(SERVER, "Asterix"),
+        ..book(number)
+    };
+    let details = Details {
+        series: series(SERVER, "Asterix"),
+        authors: Vec::new(),
+        genres: Vec::new(),
+        summary: String::new(),
+        flow: None,
+        books: vec![volume(1), volume(2)],
+    };
+    describe(&mut state, Ok(details));
+    let learn = |state: &mut State, second| {
+        let mut copied = Copied::default();
+        copied.states.insert(key(1), Copy::Whole);
+        copied.states.insert(key(2), second);
+        state.learn(News::Copies(SERVER, copied));
+        state.take_orders();
+    };
+
+    // What is there stays when the rest is given up.
+    learn(&mut state, Copy::Part(1, 4));
+    press(&mut state, &[Button::Right, Button::Confirm]);
+    let uncopy = |number| Order::Uncopy(id(SERVER, "Asterix"), vec![key(number)]);
+    assert_eq!(state.take_orders(), [uncopy(2)]);
+
+    learn(&mut state, Copy::Whole);
+    assert_eq!((state.copies(), state.whole_copies()), (Copies::Whole, 2));
+    press(&mut state, &[Button::Confirm, Button::Confirm]);
+    assert!(state.take_orders().is_empty());
+    press(
+        &mut state,
+        &[Button::Confirm, Button::Right, Button::Confirm],
+    );
+    let all = Order::UncopySeries(id(SERVER, "Asterix"));
+    assert_eq!(state.take_orders(), [all]);
+
+    learn(&mut state, Copy::Whole);
+    state.choose_long(0);
+    state.choose(0, 2);
+    assert!(state.take_orders().is_empty());
+    state.choose(0, 1);
+    assert_eq!(state.take_orders(), [uncopy(1)]);
     Ok(())
 }
 

@@ -4,20 +4,8 @@
 <context>
     <name>AskingPage</name>
     <message>
-        <source>Address of your server</source>
-        <translation>Adresse de votre serveur</translation>
-    </message>
-    <message>
-        <source>Name of your account</source>
-        <translation>Nom de votre compte</translation>
-    </message>
-    <message>
-        <source>Password</source>
-        <translation>Mot de passe</translation>
-    </message>
-    <message>
         <source>Search for a series</source>
-        <translation>Chercher une série</translation>
+        <translation>Rechercher une série</translation>
     </message>
     <message>
         <source>The one you use on %1.</source>
@@ -30,7 +18,7 @@
     </message>
     <message>
         <source>The certificate of this server cannot be trusted.</source>
-        <translation>Le certificat de ce serveur n’est pas digne de confiance.</translation>
+        <translation>Le certificat de ce serveur n’est pas fiable.</translation>
     </message>
     <message>
         <source>There is no comic server at this address.</source>
@@ -46,7 +34,7 @@
     </message>
     <message>
         <source>Something went wrong on the server. Try again.</source>
-        <translation>Un problème est survenu sur le serveur. Réessayez.</translation>
+        <translation>Le serveur a rencontré un problème. Réessayez.</translation>
     </message>
     <message>
         <source>Connecting…</source>
@@ -66,15 +54,27 @@
         <translation>Sur %1, c’est une adresse e-mail.</translation>
     </message>
     <message>
-        <source>Komga, Kavita, or an OPDS catalogue. For example: 192.168.1.20</source>
-        <translation>Komga, Kavita ou un catalogue OPDS. Par exemple&#xa0;: 192.168.1.20</translation>
+        <source>What is the address of your server?</source>
+        <translation>Quelle est l’adresse de votre serveur&#xa0;?</translation>
+    </message>
+    <message>
+        <source>What is the name of your account?</source>
+        <translation>Quel est le nom de votre compte&#xa0;?</translation>
+    </message>
+    <message>
+        <source>What is the password?</source>
+        <translation>Quel est le mot de passe&#xa0;?</translation>
+    </message>
+    <message>
+        <source>Komga, Kavita or an OPDS catalogue, such as 192.168.1.5 or comics.example.org</source>
+        <translation>Komga, Kavita ou un catalogue OPDS, par exemple 192.168.1.5 ou comics.example.org</translation>
     </message>
 </context>
 <context>
     <name>CoverCard</name>
     <message>
-        <source>%1 %</source>
-        <extracomment>How much of a book is copied to this device.</extracomment>
+        <source>%1%</source>
+        <extracomment>How much of a book is downloaded.</extracomment>
         <translation>%1 %</translation>
     </message>
 </context>
@@ -97,16 +97,16 @@
         <translation>«&#xa0;%1&#xa0;»</translation>
     </message>
     <message>
-        <source>No comic was found.</source>
-        <translation>Aucune BD trouvée.</translation>
-    </message>
-    <message>
         <source>Back</source>
         <translation>Retour</translation>
     </message>
     <message>
         <source>Open</source>
         <translation>Ouvrir</translation>
+    </message>
+    <message>
+        <source>Nothing matches.</source>
+        <translation>Rien ne correspond.</translation>
     </message>
 </context>
 <context>
@@ -122,7 +122,7 @@
     <message>
         <source>Continue reading</source>
         <extracomment>Comics that the reader has not finished.</extracomment>
-        <translation>Reprendre la lecture</translation>
+        <translation>Reprendre</translation>
     </message>
     <message>
         <source>Quit</source>
@@ -138,14 +138,14 @@
         <translation>Ouvrir</translation>
     </message>
     <message>
-        <source>On this device</source>
+        <source>Downloaded</source>
         <extracomment>Comics of a server that can be read without it.</extracomment>
-        <translation>Sur cet appareil</translation>
+        <translation>Téléchargés</translation>
     </message>
     <message>
-        <source>New in %1</source>
+        <source>Recently added: %1</source>
         <extracomment>The last comics of a library of the server. %1 is its name.</extracomment>
-        <translation>Nouveautés&#xa0;: %1</translation>
+        <translation>Ajoutés récemment&#xa0;: %1</translation>
     </message>
 </context>
 <context>
@@ -163,7 +163,7 @@
     <message>
         <source>Done</source>
         <extracomment>On the key of the on-screen keyboard that accepts the text.</extracomment>
-        <translation>Terminé</translation>
+        <translation>OK</translation>
     </message>
     <message>
         <source>Keyboard layout: %1</source>
@@ -225,11 +225,7 @@
     </message>
     <message>
         <source>Your place in each book is kept.</source>
-        <translation>Votre page est gardée dans chaque livre.</translation>
-    </message>
-    <message>
-        <source>Stay</source>
-        <translation>Rester</translation>
+        <translation>Votre page est conservée dans chaque livre.</translation>
     </message>
     <message>
         <source>Quit</source>
@@ -249,7 +245,7 @@
     </message>
     <message>
         <source>This book is damaged</source>
-        <translation>Ce livre est abîmé</translation>
+        <translation>Ce livre est endommagé</translation>
     </message>
     <message>
         <source>Its pages cannot be read.</source>
@@ -257,11 +253,10 @@
     </message>
     <message>
         <source>Close</source>
+        <extracomment>Copies a book from its server.
+----------
+After the download of a book failed.</extracomment>
         <translation>Fermer</translation>
-    </message>
-    <message>
-        <source>Your comic server isn&apos;t answering.</source>
-        <translation>Votre serveur de BD ne répond pas.</translation>
     </message>
     <message>
         <source>Check that it is turned on, and on the same network.</source>
@@ -276,10 +271,6 @@
         <translation>Réessayez dans un instant.</translation>
     </message>
     <message>
-        <source>Your comics stay there, and your place in each of them too. Those kept on this device are removed from it.</source>
-        <translation>Vos BD y restent, et la page où vous en êtes aussi. Celles gardées sur cet appareil en sont retirées.</translation>
-    </message>
-    <message>
         <source>Mark as unread</source>
         <translation>Marquer comme non lu</translation>
     </message>
@@ -288,21 +279,48 @@
         <translation>Marquer comme lu</translation>
     </message>
     <message>
-        <source>Remove from this device</source>
-        <translation>Retirer de l’appareil</translation>
+        <source>Download</source>
+        <translation>Télécharger</translation>
     </message>
     <message>
-        <source>Keep on this device</source>
-        <translation>Garder sur l’appareil</translation>
+        <source>Remove the download</source>
+        <translation>Supprimer le téléchargement</translation>
     </message>
     <message>
-        <source>Your comics stay there. Your place in each of them, and those kept on this device, are removed from it.</source>
-        <translation>Vos BD y restent. La page où vous en êtes dans chacune, et celles gardées sur cet appareil, en sont retirées.</translation>
+        <source>Cancel the download</source>
+        <translation>Annuler le téléchargement</translation>
     </message>
     <message>
-        <source>Try to keep it again</source>
-        <extracomment>To copy a book to this device, after it failed.</extracomment>
-        <translation>Réessayer de le garder</translation>
+        <source>Download again</source>
+        <translation>Télécharger à nouveau</translation>
+    </message>
+    <message numerus="yes">
+        <source>Remove the download of %n book(s)?</source>
+        <translation>
+            <numerusform>Supprimer le téléchargement de %n livre&#xa0;?</numerusform>
+            <numerusform>Supprimer le téléchargement de %n livres&#xa0;?</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>To read away from home, download again.</source>
+        <translation>Pour lire loin de chez vous, il faudra télécharger à nouveau.</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <extracomment>Removes the download.</extracomment>
+        <translation>Supprimer</translation>
+    </message>
+    <message>
+        <source>Your comics stay on the server, and your place in each of them too. The downloads are removed.</source>
+        <translation>Vos BD restent sur le serveur, et la page où vous en êtes aussi. Les téléchargements sont supprimés.</translation>
+    </message>
+    <message>
+        <source>Your comics stay on the server. Your place in each of them and the downloads are removed.</source>
+        <translation>Vos BD restent sur le serveur. La page où vous en êtes dans chacune et les téléchargements sont supprimés.</translation>
+    </message>
+    <message>
+        <source>The comic server isn&apos;t answering.</source>
+        <translation>Le serveur de BD ne répond pas.</translation>
     </message>
 </context>
 <context>
@@ -316,10 +334,6 @@
         <translation>Vérifiez qu’il est allumé, et sur le même réseau.</translation>
     </message>
     <message>
-        <source>Link a server</source>
-        <translation>Relier un serveur</translation>
-    </message>
-    <message>
         <source>Sign in</source>
         <translation>Se connecter</translation>
     </message>
@@ -330,6 +344,10 @@
     <message>
         <source>Plug in a USB drive with your comics, or link your Komga, Kavita or OPDS server.</source>
         <translation>Branchez une clé USB avec vos BD, ou reliez votre serveur Komga, Kavita ou OPDS.</translation>
+    </message>
+    <message>
+        <source>Link a comic server</source>
+        <translation>Relier un serveur de BD</translation>
     </message>
 </context>
 <context>
@@ -398,46 +416,25 @@
     </message>
 </context>
 <context>
-    <name>SeriesPage</name>
-    <message>
-        <source>Continue: %1</source>
-        <extracomment>%1 is a book that the reader has started: &quot;Volume 3&quot;.</extracomment>
-        <translation>Reprendre&#xa0;: %1</translation>
-    </message>
-    <message>
-        <source>Read again: %1</source>
-        <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
-        <translation>Relire&#xa0;: %1</translation>
-    </message>
-    <message>
-        <source>Read: %1</source>
-        <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
-        <translation>Lire&#xa0;: %1</translation>
-    </message>
+    <name>QuestionDialog</name>
     <message>
         <source>Back</source>
         <translation>Retour</translation>
     </message>
     <message>
-        <source>Mark as unread</source>
-        <translation>Marquer comme non lu</translation>
+        <source>Choose</source>
+        <translation>Choisir</translation>
     </message>
+</context>
+<context>
+    <name>SeriesPage</name>
     <message>
-        <source>Mark as read</source>
-        <translation>Marquer comme lu</translation>
+        <source>Back</source>
+        <translation>Retour</translation>
     </message>
     <message>
         <source>Read</source>
         <translation>Lire</translation>
-    </message>
-    <message>
-        <source>Remove from this device</source>
-        <extracomment>Whether the comics can be read without their server.</extracomment>
-        <translation>Retirer de l’appareil</translation>
-    </message>
-    <message>
-        <source>Keep on this device</source>
-        <translation>Garder sur l’appareil</translation>
     </message>
     <message>
         <source>Options</source>
@@ -449,8 +446,36 @@
         <translation>Choisir</translation>
     </message>
     <message>
-        <source>There is not enough space on this device for the rest.</source>
-        <translation>Il n’y a pas assez de place sur cet appareil pour la suite.</translation>
+        <source>Resume %1</source>
+        <extracomment>%1 is a book that the reader has started: &quot;Volume 3&quot;.</extracomment>
+        <translation>Reprendre %1</translation>
+    </message>
+    <message>
+        <source>Read %1 again</source>
+        <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
+        <translation>Relire %1</translation>
+    </message>
+    <message>
+        <source>Read %1</source>
+        <extracomment>%1 is a book: &quot;Volume 3&quot;.</extracomment>
+        <translation>Lire %1</translation>
+    </message>
+    <message>
+        <source>Download the series</source>
+        <extracomment>Copies the books of a series from its server.</extracomment>
+        <translation>Télécharger la série</translation>
+    </message>
+    <message>
+        <source>Cancel the downloads</source>
+        <translation>Annuler les téléchargements</translation>
+    </message>
+    <message>
+        <source>Remove the downloads</source>
+        <translation>Supprimer les téléchargements</translation>
+    </message>
+    <message>
+        <source>Not enough space</source>
+        <translation>Pas assez d’espace</translation>
     </message>
 </context>
 <context>
@@ -486,14 +511,6 @@
         <translation>Retour</translation>
     </message>
     <message>
-        <source>Change</source>
-        <translation>Changer</translation>
-    </message>
-    <message>
-        <source>Sign out</source>
-        <translation>Se déconnecter</translation>
-    </message>
-    <message>
         <source>Komga, Kavita or OPDS, on a computer of your home or elsewhere.</source>
         <translation>Komga, Kavita ou OPDS, sur un ordinateur chez vous ou ailleurs.</translation>
     </message>
@@ -501,6 +518,18 @@
         <source>Linked to %1.</source>
         <extracomment>%1 is the address of a server.</extracomment>
         <translation>Relié à %1.</translation>
+    </message>
+    <message>
+        <source>Choose</source>
+        <translation>Choisir</translation>
+    </message>
+    <message>
+        <source>Turn off</source>
+        <translation>Désactiver</translation>
+    </message>
+    <message>
+        <source>Turn on</source>
+        <translation>Activer</translation>
     </message>
 </context>
 <context>
@@ -521,21 +550,21 @@
         <translation>Chapitre %1</translation>
     </message>
     <message>
-        <source>Your comic server isn&apos;t answering.</source>
-        <translation>Votre serveur de BD ne répond pas.</translation>
-    </message>
-    <message>
-        <source>Your comic server asks you to sign in again.</source>
-        <translation>Votre serveur de BD vous demande de vous reconnecter.</translation>
-    </message>
-    <message>
         <source>Something went wrong with your comics.</source>
         <translation>Un problème est survenu avec vos BD.</translation>
     </message>
     <message>
         <source>On the USB drive</source>
-        <extracomment>Comics of a drive plugged into the console.</extracomment>
+        <extracomment>Comics of a drive that is plugged in.</extracomment>
         <translation>Sur la clé USB</translation>
+    </message>
+    <message>
+        <source>The comic server isn&apos;t answering.</source>
+        <translation>Le serveur de BD ne répond pas.</translation>
+    </message>
+    <message>
+        <source>The comic server asks you to sign in again.</source>
+        <translation>Le serveur de BD vous demande de vous reconnecter.</translation>
     </message>
 </context>
 </TS>

@@ -15,8 +15,6 @@ Item {
     // The button has the focus, and not a book.
     readonly property bool atTop: view.focus < 0
 
-    readonly property bool focusIsRead: reader.edition, reader.bookAt(view.focus).finished === true
-
     function stayAtTop() {
         if (atTop && !books.moving && !rise.running)
             books.contentY = books.originY;
@@ -130,12 +128,12 @@ Item {
                             const name = Words.shortly(next.name);
                             if (next.started)
                                 //: %1 is a book that the reader has started: "Volume 3".
-                                return qsTr("Continue: %1").arg(name);
+                                return qsTr("Resume %1").arg(name);
                             if (next.finished)
                                 //: %1 is a book: "Volume 3".
-                                return qsTr("Read again: %1").arg(name);
+                                return qsTr("Read %1 again").arg(name);
                             //: %1 is a book: "Volume 3".
-                            return qsTr("Read: %1").arg(name);
+                            return qsTr("Read %1").arg(name);
                         }
 
                         Tap {
@@ -144,11 +142,20 @@ Item {
                     }
 
                     PillButton {
-                        visible: root.view.hasCopies === true && root.view.count > 0
+                        visible: root.view.copies !== undefined && root.view.count > 0
                         metrics: root.metrics
                         focused: root.focused && root.atTop && root.view.button === 1
-                        //: Whether the comics can be read without their server.
-                        text: root.view.copied ? qsTr("Remove from this device") : qsTr("Keep on this device")
+                        text: {
+                            switch (root.view.copies) {
+                            case "missing":
+                                //: Copies the books of a series from its server.
+                                return qsTr("Download the series");
+                            case "pending":
+                                return qsTr("Cancel the downloads");
+                            default:
+                                return qsTr("Remove the downloads");
+                            }
+                        }
 
                         Tap {
                             onTapped: root.reader.choose(0, 1)
@@ -160,7 +167,7 @@ Item {
                     visible: root.view.lacksRoom === true
                     metrics: root.metrics
                     textStyle: UiText.Label
-                    text: qsTr("There is not enough space on this device for the rest.")
+                    text: qsTr("Not enough space")
                 }
 
                 UiText {
@@ -211,17 +218,12 @@ Item {
                     label: qsTr("Back")
                 }
             ];
-            if (!root.atTop) {
+            if (!root.atTop)
                 hints.push({
                     button: HintBar.Menu,
                     //: What can be done with a book.
                     label: qsTr("Options")
                 });
-                hints.push({
-                    button: HintBar.Action,
-                    label: root.focusIsRead ? qsTr("Mark as unread") : qsTr("Mark as read")
-                });
-            }
             if (root.view.count > 0)
                 hints.push({
                     button: HintBar.Accept,

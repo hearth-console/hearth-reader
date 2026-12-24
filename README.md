@@ -23,7 +23,7 @@ It is made for [Hearth](https://github.com/hearth-console/hearth), a console sys
 
 - **Plug in a drive and read.** Series and volumes are recognised from their file names, with no server or network.
 - **Your whole server.** Every library of a Komga or Kavita server is there, and your page follows you between your devices. An OPDS catalogue cannot be told your page, which stays on this one.
-- **On a train too.** Keep a series or a book of a server on the device, read it without a connection, and the server learns your page when it is back.
+- **On a train too.** Download a series or a book of a server, read it without a connection, and the server learns your page when it is back.
 - **Each kind as it is meant to be read.** One page or two side by side, from left to right or from right to left, or one long strip. It is chosen for you where the book tells, and remembered for each series.
 - **Close enough to read.** Enlarge a page with the triggers, and the next button goes from one part of it to the next.
 - **A controller or a finger.** Either is enough for everything, and no gesture on a page closes the book.
@@ -48,8 +48,8 @@ It is tested on computers without a graphics card, and has not been tried on a r
 | A | Open | Go on |
 | L1, R1 | Move by three lines | Go back, go on |
 | L2, R2 | | Make smaller or larger |
-| Y | Mark a book as read | Show the controls |
-| Menu | Show what can be done with a book | |
+| Y | | Show the controls |
+| Menu | Show what can be done with a book | Show the controls |
 | B | Go back | Leave the book |
 
 With a finger, touch the sides of a page or swipe to turn it, pinch to enlarge it, and touch its middle for the controls. Hold a book for what can be done with it. On a keyboard, use the arrows, Enter and Escape.

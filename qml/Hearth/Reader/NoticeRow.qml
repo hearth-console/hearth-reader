@@ -54,7 +54,7 @@ Item {
             text: {
                 switch (root.notice) {
                 case "link":
-                    return qsTr("Link a server");
+                    return qsTr("Link a comic server");
                 case "refused":
                     return qsTr("Sign in");
                 default:

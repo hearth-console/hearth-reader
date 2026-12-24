@@ -116,7 +116,7 @@ Item {
             },
             {
                 button: HintBar.Accept,
-                label: root.view.focus === 1 ? qsTr("Change") : root.view.server === undefined ? qsTr("Link") : qsTr("Sign out")
+                label: root.view.focus !== 1 ? qsTr("Choose") : root.view.pairs === true ? qsTr("Turn off") : qsTr("Turn on")
             }
         ]
     }

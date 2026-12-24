@@ -20,7 +20,16 @@ DialogLayer {
     active: shown && !reader.touch
     buttonLabels: reader.buttonLabels
     confirmsRight: reader.confirmsRight
-    hints: []
+    hints: reader.touch ? [] : [
+        {
+            button: HintBar.Back,
+            label: qsTr("Back")
+        },
+        {
+            button: HintBar.Accept,
+            label: qsTr("Choose")
+        }
+    ]
 
     UiText {
         width: parent.width

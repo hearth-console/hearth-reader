@@ -1,5 +1,6 @@
 //! A book in a file: the pictures of a CBZ, or those of a directory.
 
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -81,7 +82,8 @@ impl Archive {
             (Inside::Directory(path.to_owned()), names)
         } else {
             let archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
-            let names = archive.file_names().map(str::to_owned).collect();
+            let names = archive.file_names().flatten().map(Cow::into_owned);
+            let names = names.collect();
             (Inside::Zip(Box::new(archive)), names)
         };
         let mut pages: Vec<String> = names;
@@ -115,11 +117,12 @@ impl Archive {
             Inside::Directory(_) => None,
             Inside::Zip(archive) => archive
                 .file_names()
+                .flatten()
                 .find(|name| {
                     let name = name.rsplit('/').next().unwrap_or(name);
                     name.eq_ignore_ascii_case(ABOUT)
                 })
-                .map(str::to_owned),
+                .map(Cow::into_owned),
         };
         match name {
             Some(name) => Ok(about(&self.read(&name)?)),
@@ -159,35 +162,34 @@ fn size(file: impl Read) -> Option<Size> {
 fn about(xml: &[u8]) -> About {
     let mut about = About::default();
     let mut reader = quick_xml::Reader::from_reader(xml);
-    let mut within = Vec::new();
+    let mut within = String::new();
     let mut text = String::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(tag)) => {
-                within = tag.local_name().as_ref().to_vec();
+                within = tag.local_name().as_ref().to_owned();
                 text.clear();
             }
             Ok(Event::Text(part)) => {
-                text.push_str(&part.decode().unwrap_or_default());
+                text.push_str(&part.xml10_content());
             }
             Ok(Event::CData(part)) => {
-                text.push_str(&part.decode().unwrap_or_default());
+                text.push_str(&part.xml10_content());
             }
             Ok(Event::GeneralRef(entity)) => {
-                let entity = entity.decode().unwrap_or_default();
-                if let Ok(it) = quick_xml::escape::unescape(&format!("&{entity};")) {
+                if let Ok(it) = quick_xml::escape::unescape(&format!("&{};", &*entity)) {
                     text.push_str(&it);
                 }
             }
             Ok(Event::End(_)) => {
                 let value = text.trim();
-                match within.as_slice() {
-                    b"Writer" | b"Penciller" => {
+                match within.as_str() {
+                    "Writer" | "Penciller" => {
                         let names = value.split(',').map(|name| name.trim().to_owned());
                         about.authors = shelf::authors(about.authors.into_iter().chain(names));
                     }
-                    b"Summary" => about.summary = value.to_owned(),
-                    b"Manga" => {
+                    "Summary" => about.summary = value.to_owned(),
+                    "Manga" => {
                         about.flow = match value {
                             "YesAndRightToLeft" => Some(Flow::RightToLeft),
                             "No" => Some(Flow::LeftToRight),

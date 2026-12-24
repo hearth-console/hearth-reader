@@ -38,14 +38,14 @@ pub type Request = u64;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
     /// The rows of the home screen that come from this shelf.
-    Home(ShelfId),
+    Home(Request, ShelfId),
     Part {
         shelf: ShelfId,
         library: Option<String>,
         part: usize,
     },
     Search(String),
-    Details(shelf::Key),
+    Details(Request, shelf::Key),
     /// The pages of a book, and how its series was read last.
     Pages {
         book: shelf::Key,
@@ -77,7 +77,7 @@ pub enum Order {
 pub enum News {
     /// A drive came or went.
     Drives,
-    Home(ShelfId, shelf::Result<HomeRows>),
+    Home(Request, ShelfId, shelf::Result<HomeRows>),
     Part {
         shelf: ShelfId,
         library: Option<String>,
@@ -86,7 +86,7 @@ pub enum News {
     },
     /// Nothing when no shelf answered.
     Search(String, shelf::Result<Vec<Series>>),
-    Details(shelf::Key, shelf::Result<Details>),
+    Details(Request, shelf::Result<Details>),
     Pages(shelf::Key, shelf::Result<(Pages, Habit)>),
     Settled,
     Found(Request, server::Result<Found>),
@@ -141,6 +141,8 @@ pub struct Grid {
 pub struct SeriesPage {
     /// What is known before the server answers.
     pub series: Series,
+    /// The last that asked for its details.
+    request: Request,
     pub details: Option<Details>,
     pub trouble: Option<Notice>,
     /// The book that has the focus, or else the button.
@@ -321,17 +323,32 @@ impl State {
     // What arrives.
 
     fn load_home(&mut self) {
-        self.home.awaited = self.shelves();
         for shelf in self.shelves() {
-            self.orders.push(Order::Home(shelf));
+            self.load_row(shelf);
+        }
+    }
+
+    fn load_row(&mut self, shelf: ShelfId) {
+        let request = self.next_request();
+        self.home.awaited.insert(shelf, request);
+        self.orders.push(Order::Home(request, shelf));
+    }
+
+    /// Asks again for the series that is open.
+    fn load_details(&mut self) {
+        let request = self.next_request();
+        if let Some(page) = &mut self.series {
+            page.request = request;
+            let key = page.series.key.clone();
+            self.orders.push(Order::Details(request, key));
         }
     }
 
     pub fn learn(&mut self, news: News) {
         self.edition = self.edition.wrapping_add(1);
         match news {
-            News::Drives => self.orders.push(Order::Home(DRIVES)),
-            News::Home(shelf, brought) => self.learn_home(shelf, brought),
+            News::Drives => self.load_row(DRIVES),
+            News::Home(request, shelf, brought) => self.learn_home(request, shelf, brought),
             News::Part {
                 shelf,
                 library,
@@ -349,14 +366,12 @@ impl State {
                     }
                 }
             }
-            News::Details(key, details) => self.learn_details(&key, details),
+            News::Details(request, details) => self.learn_details(request, details),
             News::Pages(key, pages) => self.learn_pages(&key, pages),
             News::Settled => {
                 if self.page() != Page::Reading {
                     self.load_home();
-                    if let Some(page) = &self.series {
-                        self.orders.push(Order::Details(page.series.key.clone()));
-                    }
+                    self.load_details();
                 }
             }
             News::Found(request, found) => self.learn_found(request, found),
@@ -373,11 +388,11 @@ impl State {
         self.obey_reading();
     }
 
-    fn learn_home(&mut self, shelf: ShelfId, brought: shelf::Result<HomeRows>) {
-        if !self.shelves().contains(&shelf) {
+    fn learn_home(&mut self, request: Request, shelf: ShelfId, brought: shelf::Result<HomeRows>) {
+        if self.home.awaited.get(&shelf) != Some(&request) {
             return;
         }
-        self.home.awaited.retain(|awaited| *awaited != shelf);
+        self.home.awaited.remove(&shelf);
         let trouble = match brought {
             Ok(rows) => {
                 self.home.brought.insert(shelf, rows);
@@ -428,13 +443,11 @@ impl State {
         }
     }
 
-    fn learn_details(&mut self, key: &shelf::Key, details: shelf::Result<Details>) {
-        let Some(page) = &mut self.series else {
+    fn learn_details(&mut self, request: Request, details: shelf::Result<Details>) {
+        let page = self.series.as_mut();
+        let Some(page) = page.filter(|page| page.request == request) else {
             return;
         };
-        if page.series.key != *key {
-            return;
-        }
         match details {
             Ok(details) => {
                 let last = details.books.len().checked_sub(1);
@@ -461,11 +474,14 @@ impl State {
 
     fn learn_pages(&mut self, key: &shelf::Key, pages: shelf::Result<(Pages, Habit)>) {
         let Some(book) = self.opening.take_if(|book| book.key == *key) else {
-            return;
+            return self.let_book_go();
         };
         let (pages, habit) = match pages {
             Ok((pages, habit)) if !pages.sizes.is_empty() => (pages, habit),
-            Ok(_) => return self.ask(Dialog::Unreadable(Unreadable::Damaged)),
+            Ok(_) => {
+                self.let_book_go();
+                return self.ask(Dialog::Unreadable(Unreadable::Damaged));
+            }
             Err(error) => {
                 return self.ask(Dialog::Unreadable(match error {
                     shelf::Error::Damaged(_) => Unreadable::Damaged,
@@ -490,10 +506,17 @@ impl State {
         }
     }
 
+    /// A book is there, and nobody reads it after all.
+    fn let_book_go(&mut self) {
+        if self.opening.is_none() && self.reading.is_none() {
+            self.orders.push(Order::Settle);
+        }
+    }
+
     fn forget_server(&mut self) {
         if let Some((shelf, _)) = self.server.take() {
             self.home.brought.remove(&shelf);
-            self.home.awaited.retain(|awaited| *awaited != shelf);
+            self.home.awaited.remove(&shelf);
         }
         self.home.trouble = None;
     }
@@ -723,13 +746,14 @@ impl State {
     }
 
     fn open_series(&mut self, series: Series) {
-        self.orders.push(Order::Details(series.key.clone()));
         self.series = Some(SeriesPage {
             series,
+            request: 0,
             details: None,
             trouble: None,
             focus: None,
         });
+        self.load_details();
         self.edition = self.edition.wrapping_add(1);
         self.pages.push(Page::Series);
     }
@@ -804,18 +828,11 @@ impl State {
             Row::Started(books) => {
                 let book = books[column].clone();
                 // The books beside it, and which way it is read.
-                self.series = Some(SeriesPage {
-                    series: Series {
-                        key: book.series.clone(),
-                        title: book.series_title.clone(),
-                        unread: None,
-                    },
-                    details: None,
-                    trouble: None,
-                    focus: None,
+                self.open_series(Series {
+                    key: book.series.clone(),
+                    title: book.series_title.clone(),
+                    unread: None,
                 });
-                self.orders.push(Order::Details(book.series.clone()));
-                self.pages.push(Page::Series);
                 self.open(book);
             }
             Row::Drives(_, series) => {

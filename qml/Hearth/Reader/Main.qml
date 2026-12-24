@@ -51,9 +51,13 @@ Item {
 
     function resize() {
         if (width > 0 && height > 0)
-            reader.resize(width, height);
+            reader.resize(width, height, Screen.devicePixelRatio);
     }
 
+    // Known before the home screen is there, and while another page is.
+    readonly property int columnsAtHome: metrics.libraryColumns(width)
+
+    onColumnsAtHomeChanged: reader.setColumnsAtHome(columnsAtHome)
     onWidthChanged: resize()
     onHeightChanged: resize()
 

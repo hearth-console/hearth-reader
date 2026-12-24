@@ -166,7 +166,7 @@ impl Desk {
     fn perform(&self, order: Order) -> Option<News> {
         let shelf = |id: ShelfId| self.shelves.of(id);
         Some(match order {
-            Order::Home(id) => News::Home(id, self.home(id)),
+            Order::Home(request, id) => News::Home(request, id, self.home(id)),
             Order::Part {
                 shelf: id,
                 library,
@@ -184,9 +184,9 @@ impl Desk {
                 let found = self.search(&words);
                 News::Search(words, found)
             }
-            Order::Details(key) => {
+            Order::Details(request, key) => {
                 let details = shelf(key.shelf).and_then(|it| it.details(&key.id));
-                News::Details(key, details)
+                News::Details(request, details)
             }
             Order::Pages { book, series } => {
                 let pages = shelf(book.shelf).and_then(|it| it.pages(&book.id));

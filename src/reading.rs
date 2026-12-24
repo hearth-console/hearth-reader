@@ -181,10 +181,23 @@ impl Reading {
         self.spreads.get(self.spread).map_or(&[], Vec::as_slice)
     }
 
-    /// The pages of the spreads that follow, up to so many.
-    pub fn after(&self, spreads: usize) -> Vec<usize> {
-        let after = self.spreads.iter().skip(self.spread + 1);
-        after.take(spreads).flatten().copied().collect()
+    /// The pages that are seen and those of the spreads that follow, up to so
+    /// many, with their widths on the screen once they are enlarged.
+    pub fn ahead(&self, spreads: usize) -> Vec<(usize, f64)> {
+        let ahead = self.spread..=self.spread + spreads;
+        let placed = ahead.flat_map(|spread| self.placed(spread));
+        placed
+            .map(|Placed { page, at }| match self.display() {
+                Display::Strip => (page, self.strip_width()),
+                _ => (page, at.width * self.zoom),
+            })
+            .collect()
+    }
+
+    /// As wide as a book that is held, unless it is enlarged.
+    pub fn strip_width(&self) -> f64 {
+        let (width, height) = self.screen;
+        (0.9 * height * self.zoom).min(width).round()
     }
 
     /// Where each page of a spread is, before it is enlarged.

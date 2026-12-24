@@ -16,11 +16,7 @@ Item {
     readonly property bool focused: !covered && !reader.touch
     readonly property real cardWidth: 184 * metrics.unit
     // The series of the drives fill the width, as in a library.
-    readonly property int across: metrics.libraryColumns(width)
     readonly property real gridCardWidth: metrics.libraryTileWidth(width)
-
-    onAcrossChanged: reader.setColumnsAtHome(across)
-    Component.onCompleted: reader.setColumnsAtHome(across)
 
     function heading(row: var): string {
         switch (row.about) {

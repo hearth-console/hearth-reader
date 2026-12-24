@@ -1,6 +1,6 @@
 //! What was made and may be asked for again, up to a number of bytes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -15,8 +15,8 @@ pub struct Memo<K, V> {
 
 struct Inner<K, V> {
     made: HashMap<K, Made<V>>,
-    /// Those that a thread makes: the others wait for it.
-    making: HashSet<K>,
+    /// Those that a thread makes, and since when: the others wait for it.
+    making: HashMap<K, u64>,
     weight: usize,
     clock: u64,
 }
@@ -32,7 +32,7 @@ impl<K: Clone + Eq + Hash, V> Memo<K, V> {
         Self {
             inner: Mutex::new(Inner {
                 made: HashMap::new(),
-                making: HashSet::new(),
+                making: HashMap::new(),
                 weight: 0,
                 clock: 0,
             }),
@@ -49,27 +49,32 @@ impl<K: Clone + Eq + Hash, V> Memo<K, V> {
     /// What `make` makes, or made before. A failure is not kept.
     pub fn get<E>(&self, key: &K, make: impl FnOnce() -> Result<V, E>) -> Result<Arc<V>, E> {
         let mut inner = self.lock();
-        loop {
+        let started = loop {
             inner.clock += 1;
             let now = inner.clock;
             if let Some(made) = inner.made.get_mut(key) {
                 made.used = now;
                 return Ok(Arc::clone(&made.value));
             }
-            if inner.making.insert(key.clone()) {
-                break;
+            if !inner.making.contains_key(key) {
+                inner.making.insert(key.clone(), now);
+                break now;
             }
             inner = self
                 .done
                 .wait(inner)
                 .unwrap_or_else(PoisonError::into_inner);
-        }
+        };
         drop(inner);
 
         let made = make().map(Arc::new);
         let mut inner = self.lock();
-        inner.making.remove(key);
-        if let Ok(value) = &made {
+        // Else it was forgotten in the meantime.
+        let is_current = inner.making.get(key) == Some(&started);
+        if is_current {
+            inner.making.remove(key);
+        }
+        if is_current && let Ok(value) = &made {
             inner.weight += (self.weigh)(value);
             let used = inner.clock;
             let value = Arc::clone(value);
@@ -80,12 +85,14 @@ impl<K: Clone + Eq + Hash, V> Memo<K, V> {
         made
     }
 
-    /// Forgets those whose key is like this.
+    /// Forgets those whose key is like this, and those that are being made.
     pub fn forget(&self, is_like: impl Fn(&K) -> bool) {
         let mut inner = self.lock();
         let gone = inner.made.extract_if(|key, _| is_like(key));
         let weight: usize = gone.map(|(_, made)| (self.weigh)(&made.value)).sum();
         inner.weight -= weight;
+        inner.making.retain(|key, _| !is_like(key));
+        self.done.notify_all();
     }
 
     /// Forgets what was not asked for since the longest, but never the last.
@@ -141,5 +148,12 @@ mod tests {
         assert_eq!([ask(0), ask(1), ask(2), ask(3)], [true, false, true, true]);
         memo.forget(|key| *key > 1);
         assert_eq!([ask(0), ask(2), ask(3)], [true, false, false]);
+
+        // While it is made.
+        let made = memo.get(&4, || {
+            memo.forget(|key| *key == 4);
+            Ok::<_, u8>(4)
+        });
+        assert!(made.is_ok() && !ask(4));
     }
 }

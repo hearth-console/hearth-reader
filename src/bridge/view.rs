@@ -138,6 +138,7 @@ pub fn reading(state: &State) -> Described {
         .with("goesLeft", &reading.goes_left())
         .with("shifted", &reading.is_shifted())
         .with("zoom", &reading.zoom())
+        .with("stripWidth", &reading.strip_width())
         .with("x", &x)
         .with("y", &y)
         .with("controls", &reading.control().is_some())

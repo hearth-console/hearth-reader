@@ -112,7 +112,7 @@ impl State {
         self.home.arrange(&self.shelves());
     }
 
-    fn next_request(&mut self) -> Request {
+    pub(super) fn next_request(&mut self) -> Request {
         self.request += 1;
         self.request
     }

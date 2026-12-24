@@ -5,7 +5,6 @@ use std::collections::VecDeque;
 use std::io;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -14,7 +13,7 @@ use tracing::warn;
 
 use crate::memo::Memo;
 use crate::picture::{self, Picture};
-use crate::room::Room;
+use crate::room::{Place, Room};
 use crate::shelf::{self, Cover, Key, ShelfId, Size};
 use crate::shelves::Shelves;
 
@@ -117,8 +116,6 @@ struct Inner {
     pages: Memo<(Key, usize), DynamicImage>,
     fitted: Memo<(Subject, u32), Picture>,
     room: Room,
-    /// The width that a page was asked for last, for those that come next.
-    width: AtomicU32,
     /// Told the size of each page that is read.
     learn: Learn,
 }
@@ -130,13 +127,13 @@ struct Waiting {
     covers: VecDeque<(Asked, Box<dyn Reply>)>,
     /// How many covers are read now.
     covers_read: usize,
-    next: VecDeque<(Key, usize)>,
+    next: VecDeque<(Key, usize, u32)>,
     is_closed: bool,
 }
 
 enum Task {
     Show(Asked, Box<dyn Reply>),
-    Prepare(Key, usize),
+    Prepare(Key, usize, u32),
 }
 
 impl Gallery {
@@ -150,7 +147,6 @@ impl Gallery {
             fitted: Memo::new(MOST_FITTED, |picture| picture.pixels.len()),
             // One of the processors is left to the view.
             room: Room::new(MOST_DECODED, processors.saturating_sub(1)),
-            width: AtomicU32::new(0),
             learn,
         }));
         for _ in 0..READERS {
@@ -169,10 +165,7 @@ impl Gallery {
     pub fn show(&self, asked: Asked, reply: Box<dyn Reply>) {
         let mut waiting = self.0.lock();
         match asked.subject {
-            Subject::Page(..) => {
-                self.0.width.store(asked.width, Ordering::Relaxed);
-                waiting.pages.push_back((asked, reply));
-            }
+            Subject::Page(..) => waiting.pages.push_back((asked, reply)),
             Subject::Cover(..) => waiting.covers.push_back((asked, reply)),
         }
         drop(waiting);
@@ -188,11 +181,14 @@ impl Gallery {
         });
     }
 
-    /// Reads these pages when there is nothing else to do, in place of those
-    /// that were to be before.
-    pub fn prepare(&self, book: &Key, pages: impl IntoIterator<Item = usize>) {
-        let pages = pages.into_iter().map(|page| (book.clone(), page));
-        self.0.lock().next = pages.collect();
+    /// Reads these pages of a book, at these widths, when there is nothing else to
+    /// do; and nothing any more of what was to be read before.
+    pub fn prepare(&self, ahead: Option<(Key, Vec<(usize, u32)>)>) {
+        let ahead = ahead.into_iter().flat_map(|(book, pages)| {
+            let pages = pages.into_iter();
+            pages.map(move |(page, width)| (book.clone(), page, width))
+        });
+        self.0.lock().next = ahead.collect();
         self.0.more.notify_all();
     }
 }
@@ -227,8 +223,8 @@ impl Inner {
                     waiting.covers_read += 1;
                     return Some(Task::Show(asked, reply));
                 }
-            } else if let Some((book, page)) = waiting.next.pop_front() {
-                return Some(Task::Prepare(book, page));
+            } else if let Some((book, page, width)) = waiting.next.pop_front() {
+                return Some(Task::Prepare(book, page, width));
             } else {
                 waiting = self
                     .more
@@ -240,11 +236,11 @@ impl Inner {
 
     fn perform(&self, task: Task) {
         match task {
-            Task::Prepare(book, page) => {
-                let width = self.width.load(Ordering::Relaxed);
+            Task::Prepare(book, page, width) => {
                 let key = (Subject::Page(book.clone(), page), width);
                 let ready = self.fitted.get(&key, || {
-                    Ok::<_, Error>(picture::fit(&self.read(&book, page)?, width)?)
+                    let (whole, _place) = self.read(&book, page)?;
+                    Ok::<_, Error>(picture::fit(&whole, width)?)
                 });
                 if let Err(error) = ready {
                     warn!(%error, page, "a page is not ready");
@@ -270,15 +266,15 @@ impl Inner {
         }
     }
 
-    fn read(&self, book: &Key, page: usize) -> Result<DynamicImage, Error> {
+    fn read(&self, book: &Key, page: usize) -> Result<(DynamicImage, Place<'_>), Error> {
         let file = self.shelves.of(book.shelf)?.page(&book.id, page)?;
-        let picture = picture::decode(&file, &self.room)?;
+        let (picture, place) = picture::decode(&file, &self.room)?;
         let size = Size {
             width: picture.width(),
             height: picture.height(),
         };
         (self.learn)(book.clone(), page, size);
-        Ok(picture)
+        Ok((picture, place))
     }
 
     fn fitted(&self, asked: &Asked) -> Result<Arc<Picture>, Error> {
@@ -286,15 +282,15 @@ impl Inner {
         self.fitted.get(&key, || match &asked.subject {
             Subject::Page(book, page) => {
                 let key = (book.clone(), *page);
-                let whole = self.pages.get(&key, || self.read(book, *page))?;
+                let whole = self
+                    .pages
+                    .get(&key, || self.read(book, *page).map(|(whole, _)| whole))?;
                 Ok(picture::fit(&whole, asked.width)?)
             }
             Subject::Cover(shelf, cover) => {
                 let file = self.shelves.of(*shelf)?.cover(cover)?;
-                Ok(picture::fit(
-                    &picture::decode(&file, &self.room)?,
-                    asked.width,
-                )?)
+                let (whole, _place) = picture::decode(&file, &self.room)?;
+                Ok(picture::fit(&whole, asked.width)?)
             }
         })
     }
@@ -302,7 +298,68 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    use std::time::Duration;
+
     use super::*;
+    use crate::drive::Drives;
+    use crate::notes::Notes;
+    use crate::shelf::Shelf;
+    use crate::state::DRIVES;
+
+    struct Told(Sender<(u32, u32)>);
+
+    impl Reply for Told {
+        fn is_wanted(&self) -> bool {
+            true
+        }
+
+        fn finish(self: Box<Self>, width: u32, height: u32, _: &[u8]) {
+            let _ = self.0.send((width, height));
+        }
+    }
+
+    #[test]
+    fn a_page_that_was_prepared_is_not_read_again() -> Result<(), Box<dyn std::error::Error>> {
+        let (drive, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let directory = drive.path().join("Blake");
+        fs::create_dir(&directory)?;
+        for page in 0..3 {
+            image::GrayImage::new(400, 600).save(directory.join(format!("{page}.png")))?;
+        }
+        let drives = Drives::new(DRIVES, Notes::open(state.path().join("places.json"))?);
+        drives.show(&[drive.path().to_owned()]);
+        let series = drives.latest(None)?.series;
+        let book = drives.details(&series[0].key.id)?.books[0].key.clone();
+        let (learns, learnt) = mpsc::channel();
+        let gallery = Gallery::open(
+            Arc::new(Shelves::new(Arc::new(drives))),
+            Box::new(move |_, page, _| {
+                let _ = learns.send(page);
+            }),
+        )?;
+
+        gallery.prepare(Some((book.clone(), vec![(0, 200), (1, 100)])));
+        let mut read = [learnt.recv()?, learnt.recv()?];
+        read.sort_unstable();
+        assert_eq!(read, [0, 1]);
+        let (tells, told) = mpsc::channel();
+        for (page, width) in [(0, 200), (1, 100)] {
+            let asked = Asked {
+                subject: Subject::Page(book.clone(), page),
+                width,
+                rows: None,
+            };
+            gallery.show(asked, Box::new(Told(tells.clone())));
+        }
+        let mut shown = [told.recv()?, told.recv()?];
+        shown.sort_unstable();
+        assert_eq!(shown, [(100, 150), (200, 300)]);
+        let more = learnt.recv_timeout(Duration::ZERO);
+        assert_eq!(more, Err(RecvTimeoutError::Timeout));
+        Ok(())
+    }
 
     #[test]
     fn an_address_leads_to_its_picture() -> Result<(), NotAddress> {

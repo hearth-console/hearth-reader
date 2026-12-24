@@ -12,8 +12,7 @@ ListView {
     required property Metrics metrics
 
     readonly property var view: reader.reading
-    // As wide as a book that is held, unless it is enlarged.
-    readonly property int stripWidth: Math.round(Math.min(width, 0.9 * height * (view.zoom ?? 1)))
+    readonly property int stripWidth: view.stripWidth ?? 0
     // In screens by second, while a direction is held.
     readonly property real speed: 1.2
     readonly property real end: originY + contentHeight - height
@@ -100,7 +99,7 @@ ListView {
             root.view;
             return root.reader.stripPageAt(index);
         }
-        readonly property int wide: Math.ceil(root.stripWidth * Screen.devicePixelRatio)
+        readonly property int wide: Math.round(root.stripWidth * Screen.devicePixelRatio)
         // The size of the picture once it is made to fit. No texture holds a whole
         // strip: it comes by pieces, once its size is known.
         readonly property int pictureHeight: about.wide > 0 ? Math.round(Math.min(about.wide, wide) * about.ratio) : 0

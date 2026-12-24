@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use super::HomeRows;
+use super::{HomeRows, Request};
 use crate::server;
-use crate::shelf::{self, Book, Library, Part, Series, ShelfId};
+use crate::shelf::{self, Book, Key, Library, Part, Series, ShelfId};
 
 /// The buttons at the top of the home screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +74,8 @@ pub struct Home {
     /// What each shelf brought.
     pub(super) brought: HashMap<ShelfId, HomeRows>,
     pub(super) trouble: Option<Notice>,
-    /// The shelves that have not answered yet.
-    pub(super) awaited: Vec<ShelfId>,
+    /// The shelves that have not answered yet, and what they were asked last.
+    pub(super) awaited: HashMap<ShelfId, Request>,
     /// How many series of the drives are side by side.
     pub(super) across: usize,
     pub rows: Vec<Row>,
@@ -91,7 +91,7 @@ impl Default for Home {
         Self {
             brought: HashMap::new(),
             trouble: None,
-            awaited: Vec::new(),
+            awaited: HashMap::new(),
             across: 1,
             rows: Vec::new(),
             row: None,
@@ -164,17 +164,27 @@ impl Home {
         }
     }
 
-    /// Which series of the drives has the focus.
-    fn held(&self) -> Option<usize> {
+    /// Which series of the drives has the focus, and its place among them.
+    fn held(&self) -> Option<(Key, usize)> {
         let row = self.row?;
         match self.rows.get(row)? {
-            Row::Drives(first, _) => Some(first + self.columns.get(row)?),
+            Row::Drives(first, series) => {
+                let column = *self.columns.get(row)?;
+                Some((series.get(column)?.key.clone(), first + column))
+            }
             _ => None,
         }
     }
 
-    /// Gives the focus to this series of the drives, or to the last one.
-    fn hold(&mut self, place: usize) {
+    /// Gives the focus to this series of the drives, or to the one that took its
+    /// place.
+    fn hold(&mut self, (key, place): (Key, usize)) {
+        let series = self.rows.iter().filter_map(|row| match row {
+            Row::Drives(_, series) => Some(series),
+            _ => None,
+        });
+        let same = series.flatten().position(|series| series.key == key);
+        let place = same.unwrap_or(place);
         let rows = self.rows.iter().enumerate().rev();
         let line = rows
             .filter_map(|(row, it)| match it {

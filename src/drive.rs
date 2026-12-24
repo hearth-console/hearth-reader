@@ -41,7 +41,7 @@ struct FileBook {
 /// What is on all the drives, the series by their ids.
 type Folders = BTreeMap<String, Folder>;
 
-/// The book that was opened last: its pages are asked for one after the other.
+/// The book that is read: its pages are asked for one after the other.
 type Opened = Option<(PathBuf, Archive)>;
 
 pub struct Drives {
@@ -81,9 +81,9 @@ impl Drives {
         for root in roots {
             find(root, root, 0, &mut folders);
         }
+        *lock(&self.folders) = Arc::new(folders);
         // A drive that is unplugged is not held.
         self.close();
-        *lock(&self.folders) = Arc::new(folders);
     }
 
     /// Follows the drives, and calls `changed` each time that one came or went,
@@ -107,7 +107,7 @@ impl Drives {
         Ok(())
     }
 
-    /// Closes the book that was opened last: its drive can be unmounted.
+    /// Closes the book that is read: its drive can be unmounted.
     pub fn close(&self) {
         *lock(&self.opened) = None;
     }
@@ -170,18 +170,18 @@ impl Drives {
         Ok(book.path.clone())
     }
 
-    /// Does something with the book that is read, which stays open.
+    /// Does something with a book. Only the one that is read stays open: a drive
+    /// that nobody reads from can be unmounted.
     fn with<T>(&self, id: &str, act: impl FnOnce(&mut Archive) -> Result<T>) -> Result<T> {
-        let path = self.path(id)?;
         let mut opened = lock(&self.opened);
-        let archive = match &mut *opened {
-            Some((known, archive)) if *known == path => archive,
-            opened => {
-                let archive = Archive::open(&path)?;
-                &mut opened.insert((path, archive)).1
+        let path = self.path(id)?;
+        match &mut *opened {
+            Some((known, archive)) if *known == path => act(archive),
+            _ => {
+                drop(opened);
+                act(&mut Archive::open(&path)?)
             }
-        };
-        act(archive)
+        }
     }
 }
 
@@ -389,15 +389,18 @@ impl Shelf for Drives {
     }
 
     fn pages(&self, book: &str) -> Result<Pages> {
-        self.with(book, |archive| {
-            if archive.page_count() == 0 {
-                return Err(Error::Damaged("there is no picture in it".to_owned()));
-            }
-            Ok(Pages {
-                sizes: archive.sizes(),
-                flow: archive.about()?.flow,
-            })
-        })
+        let mut opened = lock(&self.opened);
+        let path = self.path(book)?;
+        let mut archive = Archive::open(&path)?;
+        if archive.page_count() == 0 {
+            return Err(Error::Damaged("there is no picture in it".to_owned()));
+        }
+        let pages = Pages {
+            sizes: archive.sizes(),
+            flow: archive.about()?.flow,
+        };
+        *opened = Some((path, archive));
+        Ok(pages)
     }
 
     fn page(&self, book: &str, index: usize) -> Result<Vec<u8>> {
@@ -406,7 +409,7 @@ impl Shelf for Drives {
 
     fn cover(&self, of: &Cover) -> Result<Vec<u8>> {
         match of {
-            Cover::Book(id) => Archive::open(&self.path(id)?)?.page(0),
+            Cover::Book(id) => self.page(id, 0),
             Cover::Series(id) => {
                 let folders = self.folders();
                 let folder = folders.get(id).ok_or(Error::Gone)?;
@@ -463,6 +466,26 @@ mod tests {
         let drives = Drives::new(0, Notes::open(state.join("places.json"))?);
         drives.show(&[root.to_owned()]);
         Ok(drives)
+    }
+
+    #[test]
+    fn a_drive_is_held_only_while_a_book_is_read() -> TestResult {
+        let (drive, state) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        write_book(&drive.path().join("Blake/Blake T1.cbz"), &[("1.png", 20)])?;
+        let drives = drives(drive.path(), state.path())?;
+        let series = drives.latest(None)?.series[0].key.id.clone();
+        let book = drives.details(&series)?.books[0].key.id.clone();
+        let is_held = || lock(&drives.opened).is_some();
+        drives.cover(&Cover::Series(series))?;
+        drives.cover(&Cover::Book(book.clone()))?;
+        assert!(!is_held());
+        drives.pages(&book)?;
+        assert!(is_held());
+        // A page that is read late does not open it again.
+        drives.close();
+        drives.page(&book, 0)?;
+        assert!(!is_held());
+        Ok(())
     }
 
     #[test]

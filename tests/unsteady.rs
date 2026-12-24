@@ -5,7 +5,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use hearth_reader::drive::Drives;
 use hearth_reader::marks::Marks;
 use hearth_reader::notes::Notes;
 use hearth_reader::server::{self, Account};
-use hearth_reader::shelf::Progress;
+use hearth_reader::shelf::{Key, Progress};
 use hearth_reader::shelves::Shelves;
 use hearth_reader::state::DRIVES;
 
@@ -142,10 +142,58 @@ fn a_server_that_leads_elsewhere_does_not_give_the_key_away() -> TestResult {
     Ok(())
 }
 
+/// The marks that a reader owes to a server, in a directory of theirs.
+struct Owing {
+    state: tempfile::TempDir,
+    shelves: Arc<Shelves>,
+}
+
+impl Owing {
+    fn new() -> io::Result<Self> {
+        let state = tempfile::tempdir()?;
+        let places = Notes::open(state.path().join("places.json"))?;
+        let drives = Arc::new(Drives::new(DRIVES, places));
+        Ok(Self {
+            state,
+            shelves: Arc::new(Shelves::new(drives)),
+        })
+    }
+
+    /// Runs the application until it has told all that it can.
+    fn run(&self, account: &Account, books: &[&str]) -> TestResult {
+        let shelf = self.shelves.link(account);
+        let (done, ended) = mpsc::channel();
+        let owed = Notes::open(self.state.path().join("marks.json"))?;
+        let marks = Marks::open(owed, Arc::clone(&self.shelves), Box::new(|| ()), done)?;
+        for book in books {
+            let key = Key {
+                shelf,
+                id: (*book).to_owned(),
+            };
+            let name = self.shelves.lasting_name(&key).ok_or("no server")?;
+            marks.keep(&name, PLACE)?;
+        }
+        drop(marks);
+        let end = ended.recv_timeout(Duration::from_secs(20));
+        assert_eq!(end, Err(RecvTimeoutError::Disconnected));
+        Ok(())
+    }
+}
+
+/// The books whose marks a server was told, in their order.
+fn marked(asked: &Receiver<Asked>) -> Vec<String> {
+    let first = asked
+        .try_iter()
+        .filter_map(|asked| asked.into_iter().next());
+    let book = |line: String| {
+        let path = line.strip_prefix("patch /api/v1/books/")?;
+        Some(path.split('/').next()?.to_owned())
+    };
+    first.filter_map(book).collect()
+}
+
 #[test]
 fn a_place_waits_for_the_server_to_hear_it() -> TestResult {
-    let state = tempfile::tempdir()?;
-    let notes = |name: &str| state.path().join(name);
     let is_down = Arc::new(AtomicBool::new(true));
     let down = Arc::clone(&is_down);
     let (server, asked) = serve(move |first| {
@@ -155,35 +203,36 @@ fn a_place_waits_for_the_server_to_hear_it() -> TestResult {
             komga(first)
         }
     })?;
-    let drives = Drives::new(DRIVES, Notes::open(notes("places.json"))?);
-    let shelves = Arc::new(Shelves::new(Arc::new(drives)));
-    shelves.link(&sign_in(server)?);
-    asked.try_iter().for_each(drop);
+    let (reader, owing) = (sign_in(server)?, Owing::new()?);
+    owing.run(&reader, &["book"])?;
+    assert!(marked(&asked).iter().any(|book| book == "book"));
 
-    // Runs the application, until it has told all that it can.
-    let run = |mark: Option<Progress>| -> TestResult {
-        let (done, ended) = mpsc::channel();
-        let owed = Notes::open(notes("marks.json"))?;
-        let marks = Marks::open(owed, Arc::clone(&shelves), Box::new(|| ()), done)?;
-        if let Some(mark) = mark {
-            marks.keep(&format!("http://{server} book"), mark)?;
-        }
-        drop(marks);
-        assert!(ended.recv_timeout(Duration::from_secs(20)).is_err());
-        Ok(())
-    };
-    let first_lines = || -> Vec<String> {
-        let asked = asked.try_iter();
-        asked.filter_map(|asked| asked.into_iter().next()).collect()
-    };
-    let told = "patch /api/v1/books/book/read-progress http/1.1";
-    run(Some(PLACE))?;
-    assert!(first_lines().iter().all(|line| line == told));
-
+    // It is not told as the place of someone else.
+    let someone = server::sign_in(&server::find(&server.to_string())?, "someone", "password")?;
     is_down.store(false, Ordering::Relaxed);
-    run(None)?;
-    assert_eq!(first_lines(), [told]);
-    run(None)?;
-    assert!(first_lines().is_empty());
+    owing.run(&someone, &[])?;
+    assert!(marked(&asked).is_empty());
+
+    owing.run(&reader, &[])?;
+    assert_eq!(marked(&asked), ["book"]);
+    owing.run(&reader, &[])?;
+    assert!(marked(&asked).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_book_that_the_server_refuses_does_not_hold_the_others() -> TestResult {
+    let (server, asked) = serve(|first| {
+        if first.starts_with("patch /api/v1/books/a/") {
+            plain(500, "")
+        } else {
+            komga(first)
+        }
+    })?;
+    let (reader, owing) = (sign_in(server)?, Owing::new()?);
+    owing.run(&reader, &["a", "b"])?;
+    assert!(marked(&asked).iter().any(|book| book == "b"));
+    owing.run(&reader, &[])?;
+    assert_eq!(marked(&asked), ["a"]);
     Ok(())
 }

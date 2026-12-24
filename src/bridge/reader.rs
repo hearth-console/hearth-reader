@@ -243,8 +243,9 @@ pub mod ffi {
         #[qinvokable]
         fn end(self: Pin<&mut Reader>);
 
+        /// The view has this size, and so many pixels in each of its own.
         #[qinvokable]
-        fn resize(self: Pin<&mut Reader>, width: f64, height: f64);
+        fn resize(self: Pin<&mut Reader>, width: f64, height: f64, density: f64);
 
         /// How many cards the page that is seen has side by side.
         #[qinvokable]
@@ -563,7 +564,8 @@ impl Reader {
         self.adapt(|state| state.with_reading(Reading::end));
     }
 
-    pub fn resize(self: Pin<&mut Self>, width: f64, height: f64) {
+    pub fn resize(mut self: Pin<&mut Self>, width: f64, height: f64, density: f64) {
+        self.as_mut().rust_mut().table.density = density;
         self.adapt(|state| state.resize((width, height)));
     }
 

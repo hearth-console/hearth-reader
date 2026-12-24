@@ -8,7 +8,7 @@ use fast_image_resize::images::Image;
 use fast_image_resize::{IntoImageView, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 
-use crate::room::Room;
+use crate::room::{Place, Room};
 use crate::shelf::Size;
 
 /// In bytes: what the largest page takes, at eight bytes for each pixel.
@@ -72,8 +72,9 @@ fn multiplied([red, green, blue, opacity]: [u8; 4]) -> [u8; 4] {
     ]
 }
 
-/// Reads a file, whatever its name says it is, once there is room for it.
-pub fn decode(file: &[u8], room: &Room) -> Result<DynamicImage, Error> {
+/// Reads a file, whatever its name says it is, once there is room for it. The
+/// place is to be held as long as the picture is worked on.
+pub fn decode<'a>(file: &[u8], room: &'a Room) -> Result<(DynamicImage, Place<'a>), Error> {
     let mut reader = ImageReader::new(Cursor::new(file)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(LARGEST);
@@ -81,13 +82,14 @@ pub fn decode(file: &[u8], room: &Room) -> Result<DynamicImage, Error> {
     let decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
     Size::new(width, height).ok_or(Error::Size(width, height))?;
-    let _place = room.enter(decoder.total_bytes());
+    let place = room.enter(decoder.total_bytes());
     // The library only resizes these.
-    Ok(match DynamicImage::from_decoder(decoder)? {
+    let picture = match DynamicImage::from_decoder(decoder)? {
         picture if picture.color().has_alpha() => picture.into_rgba8().into(),
         picture if picture.color().has_color() => picture.into_rgb8().into(),
         picture => picture.into_luma8().into(),
-    })
+    };
+    Ok((picture, place))
 }
 
 /// The picture `width` pixels wide, or as it is when it is not wider: the
@@ -136,7 +138,7 @@ mod tests {
         });
         let mut file = Cursor::new(Vec::new());
         tone.write_to(&mut file, ImageFormat::Png)?;
-        let small = fit(&decode(file.get_ref(), &Room::new(0, 1))?, 170)?;
+        let small = fit(&decode(file.get_ref(), &Room::new(0, 1))?.0, 170)?;
         assert_eq!((small.width, small.height), (170, 255));
         let row = small.rows(100, 1);
         let middle: Vec<u8> = row.as_chunks::<4>().0[10..160]
@@ -163,7 +165,8 @@ mod tests {
     fn a_picture_that_is_no_page_is_not_decoded() -> TestResult {
         let mut file = Cursor::new(Vec::new());
         GrayImage::new(70_000, 1).write_to(&mut file, ImageFormat::Png)?;
-        let decoded = decode(file.get_ref(), &Room::new(0, 1));
+        let room = Room::new(0, 1);
+        let decoded = decode(file.get_ref(), &room);
         assert!(matches!(decoded, Err(Error::Size(70_000, 1))));
         Ok(())
     }

@@ -21,7 +21,8 @@ struct Linked {
 
 struct Server {
     id: ShelfId,
-    address: String,
+    /// Its address and the account: what belongs to a reader is not for another.
+    name: String,
     shelf: Arc<dyn Shelf>,
 }
 
@@ -47,7 +48,7 @@ impl Shelves {
         linked.next += 1;
         linked.server = Some(Server {
             id,
-            address: account.address.clone(),
+            name: format!("{} {}", account.address, account.name),
             shelf: server::open(account, id),
         });
         id
@@ -91,14 +92,14 @@ impl Shelves {
         }
         let linked = self.linked();
         let server = linked.server.as_ref().filter(|it| it.id == key.shelf)?;
-        Some(format!("{} {}", server.address, key.id))
+        Some(format!("{} {}", server.name, key.id))
     }
 
     /// The book of the server that is linked which has this lasting name.
     pub fn book(&self, name: &str) -> Option<Key> {
         let linked = self.linked();
         let server = linked.server.as_ref()?;
-        let id = name.strip_prefix(&server.address)?.strip_prefix(' ')?;
+        let id = name.strip_prefix(&server.name)?.strip_prefix(' ')?;
         Some(Key {
             shelf: server.id,
             id: id.to_owned(),

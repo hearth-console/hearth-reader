@@ -16,12 +16,13 @@ use crate::drive::Drives;
 use crate::gallery::Gallery;
 use crate::notes::Notes;
 use crate::reading::Habit;
+use crate::shelf;
 use crate::shelves::Shelves;
 use crate::state::{DRIVES, News, Page, Preferences, State};
 use crate::worker::{Kept, Tell, Workers};
 
 /// How many spreads after the one that is seen are read before they are asked
-/// for. The view itself asks for the first.
+/// for.
 const AHEAD: usize = 3;
 
 /// What came of something that the reader did.
@@ -49,8 +50,10 @@ pub struct Table {
     kept: Option<(Kept, Notes<Habit>)>,
     workers: Option<Workers>,
     gallery: Option<Arc<Gallery>>,
-    /// The spread that the pages were last prepared for.
-    prepared: Option<(crate::shelf::Key, usize)>,
+    /// How many pixels of the screen there are in each of the view.
+    pub density: f64,
+    /// What the gallery was told to prepare last.
+    prepared: Option<(shelf::Key, Vec<(usize, u32)>)>,
 }
 
 impl Table {
@@ -82,6 +85,7 @@ impl Table {
             kept: Some((kept, habits)),
             workers: None,
             gallery: None,
+            density: 1.0,
             prepared: None,
         })
     }
@@ -124,18 +128,20 @@ impl Table {
         self.prepare();
     }
 
-    /// Has the pages read that come after those that are seen.
+    /// Has the pages read that are seen and those that come next, before the view
+    /// asks for them.
     fn prepare(&mut self) {
-        let Some(reading) = self.state.reading() else {
-            self.prepared = None;
+        let Some(gallery) = &self.gallery else {
             return;
         };
-        let now = (reading.book.key.clone(), reading.spread());
-        if self.prepared.as_ref() != Some(&now)
-            && let Some(gallery) = &self.gallery
-        {
-            gallery.prepare(&now.0, reading.after(AHEAD));
-            self.prepared = Some(now);
+        let ahead = self.state.reading().map(|reading| {
+            let pages = reading.ahead(AHEAD).into_iter();
+            let pages = pages.map(|(page, width)| (page, (width * self.density).round() as u32));
+            (reading.book.key.clone(), pages.collect())
+        });
+        if self.prepared != ahead {
+            gallery.prepare(ahead.clone());
+            self.prepared = ahead;
         }
     }
 

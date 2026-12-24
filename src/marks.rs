@@ -109,9 +109,12 @@ impl Teller {
             let told = shelf.and_then(|shelf| shelf.mark(&book.id, progress));
             if let Err(error) = &told {
                 warn!(%error, "the server does not know where the reader is");
+                if concerns_all(error) {
+                    return self.end(has_heard, false);
+                }
                 if !is_final(error) {
                     is_all_told = false;
-                    break;
+                    continue;
                 }
             }
             has_heard = true;
@@ -123,11 +126,23 @@ impl Teller {
                 warn!(%error, "the server will be told again where the reader is");
             }
         }
+        self.end(has_heard, is_all_told)
+    }
+
+    fn end(&self, has_heard: bool, is_all_told: bool) -> bool {
         if has_heard {
             (self.heard)();
         }
         is_all_told
     }
+}
+
+/// Whether the server would say the same of any other book.
+fn concerns_all(error: &shelf::Error) -> bool {
+    matches!(
+        error,
+        shelf::Error::Server(server::Error::Unreachable(_) | server::Error::Refused)
+    )
 }
 
 /// Whether the server would never answer otherwise: it does not have the book

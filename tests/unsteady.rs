@@ -573,13 +573,17 @@ fn a_copy_goes_on_after_a_portal() -> TestResult {
 }
 
 #[test]
-fn a_file_is_fetched_from_where_it_was_left() -> TestResult {
+fn a_file_is_only_fetched_where_it_is_read() -> TestResult {
     let mut pictures = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     let plain_file =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    pictures.start_file("1.png", plain_file)?;
-    pictures.write_all(&picture(&"a".repeat(5 << 19)))?;
+    let long = |name: &str| picture(&name.repeat(5 << 19));
+    for name in ["1", "2", "3"] {
+        pictures.start_file(format!("{name}.png"), plain_file)?;
+        pictures.write_all(&long(name))?;
+    }
     let file = pictures.finish()?.into_inner();
+    let count = file.len().div_ceil(1 << 20);
     let has_left = AtomicBool::new(false);
     let (server, asked) = serve_asked(move |asked| {
         if !asked[0].starts_with("get /1 ") {
@@ -605,9 +609,20 @@ fn a_file_is_fetched_from_where_it_was_left() -> TestResult {
     let book = shelf.latest(Some(&library))?.series.remove(0).key.id;
     shelf.hold(&book);
     assert!(shelf.pages(&book).is_err());
-    assert_eq!(shelf.pages(&book)?.sizes, [None]);
-    let is_start = |it: &Asked| it.iter().any(|line| line.starts_with("range: bytes=0-"));
-    assert_eq!(asked.try_iter().filter(is_start).count(), 1);
+    // The first piece, and twice the last.
+    assert_eq!(shelf.pages(&book)?.sizes, [None; 3]);
+    let ranges = || {
+        let is_range = |it: &Asked| it.iter().any(|line| line.starts_with("range: "));
+        asked.try_iter().filter(is_range).count()
+    };
+    assert_eq!(ranges(), 3);
+    assert_eq!(shelf.page(&book, 2)?, long("3"));
+    assert!((1..=3).contains(&ranges()));
+    assert_eq!(shelf.page(&book, 2)?, long("3"));
+    assert_eq!(ranges(), 0);
+    assert_eq!(shelf.page(&book, 0)?, long("1"));
+    assert_eq!(shelf.page(&book, 1)?, long("2"));
+    assert!(ranges() <= count - 3);
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 //! The servers of comics. Each kind has a module of its own, and nothing else
 //! speaks to a server, nor reads its vocabulary.
 
+mod file;
 pub mod kavita;
 pub mod komga;
 pub mod opds;

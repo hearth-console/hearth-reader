@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use image::ImageReader;
@@ -39,8 +39,13 @@ pub struct Archive {
 
 enum Inside {
     Directory(PathBuf),
-    Zip(Box<ZipArchive<BufReader<File>>>),
+    Zip(Box<ZipArchive<BufReader<Box<dyn Source>>>>),
 }
+
+/// What a book is read from.
+pub trait Source: Read + Seek + Send {}
+
+impl<T: Read + Seek + Send> Source for T {}
 
 pub fn is_book(file: &Path) -> bool {
     has_extension(file, &BOOKS)
@@ -88,7 +93,8 @@ impl Archive {
     }
 
     /// The book that this file holds.
-    pub fn of(file: File) -> Result<Self> {
+    pub fn of(file: impl Source + 'static) -> Result<Self> {
+        let file: Box<dyn Source> = Box::new(file);
         let archive = ZipArchive::new(BufReader::new(file))?;
         let names = archive.file_names().flatten().map(Cow::into_owned);
         let names = names.collect();
@@ -103,11 +109,20 @@ impl Archive {
 
     /// What it shows before its first picture is read.
     pub fn describe(&mut self) -> Result<Pages> {
+        let outline = self.outline()?;
+        Ok(Pages {
+            sizes: self.sizes(),
+            ..outline
+        })
+    }
+
+    /// The same without the sizes of the pages, which takes a part of each file.
+    pub fn outline(&mut self) -> Result<Pages> {
         if self.pages.is_empty() {
             return Err(Error::Damaged("there is no picture in it".to_owned()));
         }
         Ok(Pages {
-            sizes: self.sizes(),
+            sizes: vec![None; self.pages.len()],
             flow: self.about()?.flow,
         })
     }

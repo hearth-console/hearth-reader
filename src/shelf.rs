@@ -214,8 +214,8 @@ impl Error {
     pub fn is_passing(&self, shelf: &dyn Shelf) -> bool {
         match self {
             Self::Server(error) => error.is_passing() || shelf.libraries().is_err(),
-            Self::Gone => shelf.libraries().is_err(),
-            Self::File(_) | Self::Damaged(_) | Self::Unwanted => false,
+            Self::Gone | Self::Damaged(_) => shelf.libraries().is_err(),
+            Self::File(_) | Self::Unwanted => false,
         }
     }
 }

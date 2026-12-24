@@ -129,8 +129,13 @@ fn open(state: &mut State, number: usize) {
         sizes: vec![Some(size); 4],
         flow: None,
     };
-    let key = book(number).key;
-    state.learn(News::Pages(key, Ok((pages, Habit::default()))));
+    learn_pages(state, number, Ok((pages, Habit::default())));
+}
+
+/// The answer to the last book that was asked for.
+fn learn_pages(state: &mut State, number: usize, pages: shelf::Result<(Pages, Habit)>) {
+    let request = state.opening.as_ref().map_or(0, |(request, _)| *request);
+    state.learn(News::Pages(request, book(number).key, pages));
 }
 
 /// By the finger.
@@ -220,6 +225,16 @@ fn a_book_that_opens_can_be_given_up() {
     press(&mut state, &[Button::Back]);
     open(&mut state, 1);
     assert_eq!((state.page(), state.is_opening()), (Page::Series, false));
+
+    // What was given up says nothing of what is opened again.
+    press(&mut state, &[Button::Confirm]);
+    let before = state.request - 1;
+    state.take_orders();
+    let given_up = Err(shelf::Error::Unwanted);
+    state.learn(News::Pages(before, book(1).key, given_up));
+    assert!(state.is_opening() && state.take_orders().is_empty());
+    open(&mut state, 1);
+    assert_eq!(state.page(), Page::Reading);
 }
 
 #[test]
@@ -231,7 +246,7 @@ fn a_book_that_cannot_be_read_says_so() {
         sizes: Vec::new(),
         flow: None,
     };
-    state.learn(News::Pages(book(2).key, Ok((damaged, Habit::default()))));
+    learn_pages(&mut state, 2, Ok((damaged, Habit::default())));
     let dialog = Dialog::Unreadable(Unreadable::Damaged);
     assert_eq!(state.dialog(), Some((dialog, 0)));
     press(&mut state, &[Button::Confirm]);

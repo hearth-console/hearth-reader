@@ -53,6 +53,7 @@ pub enum Order {
     Details(Request, shelf::Key),
     /// The pages of a book, and how its series was read last.
     Pages {
+        request: Request,
         book: shelf::Key,
         series: shelf::Key,
     },
@@ -100,7 +101,7 @@ pub enum News {
     /// What was found, and what is wrong with a shelf that does not answer.
     Search(String, Vec<Series>, Option<shelf::Error>),
     Details(Request, shelf::Result<Inside>),
-    Pages(shelf::Key, shelf::Result<(Pages, Habit)>),
+    Pages(Request, shelf::Key, shelf::Result<(Pages, Habit)>),
     Settled,
     Found(Request, server::Result<Found>),
     SignedIn(Request, server::Result<Account>),
@@ -234,7 +235,7 @@ pub struct State {
     series: Option<SeriesPage>,
     reading: Option<Reading>,
     /// The book that is to be read once its pages are known.
-    opening: Option<Book>,
+    opening: Option<(Request, Book)>,
     /// The last that was made of a server.
     request: Request,
     asking: Option<Asking>,
@@ -405,7 +406,7 @@ impl State {
                 }
             }
             News::Details(request, details) => self.learn_details(request, details),
-            News::Pages(key, pages) => self.learn_pages(&key, pages),
+            News::Pages(request, key, pages) => self.learn_pages(request, &key, pages),
             News::Settled => {
                 if self.page() != Page::Reading {
                     self.load_home();
@@ -541,9 +542,19 @@ impl State {
         }
     }
 
-    fn learn_pages(&mut self, key: &shelf::Key, pages: shelf::Result<(Pages, Habit)>) {
-        let Some(book) = self.opening.take_if(|book| book.key == *key) else {
-            if self.reading.as_ref().is_none_or(|it| it.book.key != *key) {
+    fn learn_pages(
+        &mut self,
+        request: Request,
+        key: &shelf::Key,
+        pages: shelf::Result<(Pages, Habit)>,
+    ) {
+        let Some((_, book)) = self.opening.take_if(|(last, _)| *last == request) else {
+            let reading = self.reading.as_ref().map(|reading| &reading.book);
+            let mut held = reading
+                .into_iter()
+                .chain(self.opening.iter().map(|it| &it.1));
+            // The reader gave it up, and may have opened it again since.
+            if held.all(|book| book.key != *key) {
                 self.orders.push(Order::Close(key.clone()));
             }
             return;
@@ -584,7 +595,7 @@ impl State {
     }
 
     fn give_up_book(&mut self) {
-        if let Some(book) = self.opening.take() {
+        if let Some((_, book)) = self.opening.take() {
             self.end_opening(book);
         }
     }
@@ -828,11 +839,13 @@ impl State {
     }
 
     fn open(&mut self, book: Book) {
+        let request = self.next_request();
         self.orders.push(Order::Pages {
+            request,
             book: book.key.clone(),
             series: book.series.clone(),
         });
-        self.opening = Some(book);
+        self.opening = Some((request, book));
     }
 
     fn open_series(&mut self, series: Series) {

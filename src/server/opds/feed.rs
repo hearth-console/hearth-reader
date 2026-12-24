@@ -68,8 +68,6 @@ pub struct Entry {
     pub cover: Option<Url>,
     pub stream: Option<Stream>,
     pub file: Option<Url>,
-    /// How many pages the file has, which is only known once it is there.
-    pub length: Option<usize>,
     pub feed: Option<Url>,
 }
 

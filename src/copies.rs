@@ -291,10 +291,18 @@ impl Copies {
         }
     }
 
+    /// Files that hold a whole book come through the cache, which may be on
+    /// another device.
+    fn room(&self) -> io::Result<u64> {
+        let here = files::room(&self.directory)?;
+        let cache = files::cache().and_then(|cache| files::room(&cache).ok());
+        Ok(cache.map_or(here, |cache| cache.min(here)))
+    }
+
     pub fn stop_for_room(&self) {
         let mut kept = self.kept();
         kept.under_way = None;
-        kept.room_left = Some(files::room(&self.directory).unwrap_or_default());
+        kept.room_left = Some(self.room().unwrap_or_default());
     }
 
     pub fn lacks_room(&self) -> bool {
@@ -303,7 +311,7 @@ impl Copies {
 
     /// Whether the device has as little room as when the copies stopped for it.
     pub fn is_full(&self) -> bool {
-        let is_gained = |before| files::room(&self.directory).is_ok_and(|it| it >= before + GAIN);
+        let is_gained = |before| self.room().is_ok_and(|it| it >= before + GAIN);
         self.kept()
             .room_left
             .is_some_and(|before| !is_gained(before))

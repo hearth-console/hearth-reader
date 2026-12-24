@@ -235,7 +235,8 @@ Item {
             if (book.copy !== "failed")
                 return [qsTr("Close"), mark, keep];
             //: To copy a book to this device, after it failed.
-            return [qsTr("Close"), mark, keep, qsTr("Try to keep it again")];
+            const again = qsTr("Try to keep it again");
+            return [qsTr("Close"), mark, keep, again];
         }
     }
 

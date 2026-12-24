@@ -546,6 +546,33 @@ fn what_answers_in_place_of_the_server_is_not_believed() -> TestResult {
 }
 
 #[test]
+fn a_copy_goes_on_after_a_portal() -> TestResult {
+    let is_portal = Arc::new(AtomicBool::new(false));
+    let portal = Arc::clone(&is_portal);
+    let (server, _asked) = serve(move |first| {
+        if first.contains("/pages/2") {
+            portal.store(true, Ordering::Relaxed);
+        }
+        if portal.load(Ordering::Relaxed) {
+            return (200, "Content-Type: text/html".to_owned(), b"<html>".into());
+        }
+        blake(first)
+    })?;
+    let owing = Owing::new()?;
+    let id = owing.shelves.link(&sign_in(server)?)?;
+    let (shelf, copies) = (owing.shelves.of(id)?, owing.shelves.copies(id));
+    let copies = copies.ok_or("no copies")?;
+    let details = shelf.details("blake")?;
+    let book = details.books[0].key.clone();
+    copies.want(&details, std::slice::from_ref(&book))?;
+    copy_until(&owing.shelves, &copies, |it| {
+        is_portal.load(Ordering::Relaxed) && !matches!(it.states()[&book], Copy::Part(..))
+    })?;
+    assert_eq!(copies.states()[&book], Copy::Waiting);
+    Ok(())
+}
+
+#[test]
 fn a_file_is_fetched_from_where_it_was_left() -> TestResult {
     let mut pictures = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     let plain_file =

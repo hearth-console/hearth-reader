@@ -52,8 +52,8 @@ impl From<Error> for Stop {
 struct Work {
     shelves: Arc<Shelves>,
     tell: Tell,
-    /// The last book that was put off: what is there of its file is of use the
-    /// next time.
+    /// A book that was put off: what is there of its file is kept until it is
+    /// copied. One is, for the room that it takes.
     begun: Option<String>,
 }
 
@@ -79,8 +79,18 @@ impl Copier {
 }
 
 impl Work {
+    /// The reader may have removed the book that was begun, or signed out.
+    fn give_up_unwanted(&mut self) {
+        if let Some((server, copies)) = self.shelves.copied()
+            && let Some(book) = self.begun.take_if(|book| !copies.wants(book))
+        {
+            server.close(&book);
+        }
+    }
+
     /// False when something is left for later.
     fn copy_all(&mut self) -> bool {
+        self.give_up_unwanted();
         // The server that does not give two books in a row gives none.
         let mut has_failed = false;
         let mut put_off = None;
@@ -92,12 +102,15 @@ impl Work {
             }
             let copied = self.copy(&*server, &copies, &series, &book);
             let is_later = matches!(&copied, Err(Stop::Error(error)) if error.is_passing(&*server));
-            if !is_later {
+            if is_later && self.begun.is_none() {
+                self.begun = Some(book.clone());
+            }
+            let is_begun = self.begun.as_ref() == Some(&book);
+            if !is_later || !is_begun {
                 server.close(&book);
-            } else if let Some(before) = self.begun.replace(book.clone())
-                && before != book
-            {
-                server.close(&before);
+            }
+            if !is_later && is_begun {
+                self.begun = None;
             }
             match copied {
                 Ok(()) | Err(Stop::Unwanted) => {}

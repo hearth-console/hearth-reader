@@ -365,11 +365,10 @@ impl Shelf for Drives {
     }
 
     fn pages(&self, book: &str) -> Result<Pages> {
-        let mut opened = lock(&self.opened);
         let path = self.path(book)?;
         let mut archive = Archive::open(&path)?;
         let pages = archive.describe()?;
-        *opened = Some((path, archive));
+        *lock(&self.opened) = Some((path, archive));
         Ok(pages)
     }
 

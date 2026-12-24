@@ -324,6 +324,8 @@ pub struct Place {
     book: String,
     entry: Entry,
     progress: Progress,
+    /// How many pages its file has.
+    length: Option<usize>,
 }
 
 /// The file of a book, as far as it is there.
@@ -343,6 +345,8 @@ pub struct Opds {
     places: Mutex<Option<Notes<Place>>>,
     /// The books that were seen, by their ids, and the series of each.
     seen: Mutex<HashMap<String, (String, Entry)>>,
+    /// How many pages the books have that were opened from their files.
+    lengths: Mutex<HashMap<String, usize>>,
     /// Where the later parts of a feed are.
     parts: Mutex<HashMap<(Url, usize), Url>>,
     /// Those of the books that are held; `None` once nobody reads from it.
@@ -368,6 +372,7 @@ impl Opds {
             reader: account.reader(),
             places: Mutex::new(Some(places)),
             seen: Mutex::default(),
+            lengths: Mutex::default(),
             parts: Mutex::default(),
             files: Mutex::new(Some(HashMap::new())),
         })
@@ -429,11 +434,11 @@ impl Opds {
     }
 
     /// A book of a series, where the reader left it.
-    fn book(&self, series: &Series, id: String, mut entry: Entry) -> Book {
+    fn book(&self, series: &Series, id: String, entry: Entry) -> Book {
         let place = self.note(&entry);
         let place = place.and_then(|note| lock(&self.places).as_ref()?.of(&note));
-        let before = lock(&self.seen).get(&id).and_then(|(_, seen)| seen.length);
-        entry.length = before.or_else(|| place.as_ref()?.entry.length);
+        let known = lock(&self.lengths).get(&id).copied();
+        let length = known.or_else(|| place.as_ref()?.length);
         let stream = entry.stream.as_ref();
         let told = stream.and_then(|stream| {
             let read = stream.last_read.filter(|read| *read > 0)?;
@@ -449,7 +454,7 @@ impl Opds {
             series: series.key.clone(),
             series_title: series.title.clone(),
             name: Name::read(&entry.title, &series.title),
-            pages: stream.map_or(entry.length.unwrap_or(0), |stream| stream.count),
+            pages: stream.map_or(length.unwrap_or(0), |stream| stream.count),
             progress: progress.unwrap_or_default(),
         };
         lock(&self.seen).insert(id, (series.key.id.clone(), entry));
@@ -738,9 +743,7 @@ impl Shelf for Opds {
             }),
             (None, Some(url)) => {
                 let pages = self.with_file(book, url, Archive::describe)?;
-                if let Some((_, entry)) = lock(&self.seen).get_mut(book) {
-                    entry.length = Some(pages.sizes.len());
-                }
+                lock(&self.lengths).insert(book.to_owned(), pages.sizes.len());
                 Ok(pages)
             }
             (None, None) => Err(shelf::Error::Gone),
@@ -776,14 +779,16 @@ impl Shelf for Opds {
     fn mark(&self, book: &str, progress: Progress) -> shelf::Result<()> {
         let (series, entry) = self.find(book)?;
         let note = self.note(&entry).ok_or(shelf::Error::Gone)?;
+        let known = lock(&self.lengths).get(book).copied();
+        let mut places = lock(&self.places);
+        let places = places.as_mut().ok_or(shelf::Error::Unwanted)?;
         let place = Place {
             series,
             book: book.to_owned(),
             entry,
             progress,
+            length: known.or_else(|| places.of(&note)?.length),
         };
-        let mut places = lock(&self.places);
-        let places = places.as_mut().ok_or(shelf::Error::Unwanted)?;
         Ok(places.keep(&note, place)?)
     }
 

@@ -1,6 +1,5 @@
 //! Performs the orders of the state, on threads: servers and drives are slow.
 
-use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -8,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::copier::{Copier, Step};
 use crate::copies::Copies;
@@ -20,7 +19,7 @@ use crate::reading::Habit;
 use crate::server::{self, Account};
 use crate::shelf::{self, Book, Inside, Pages, Progress, ShelfId};
 use crate::shelves::Shelves;
-use crate::state::{DRIVES, HomeRows, News, Order, Preferences};
+use crate::state::{DRIVES, HomeRows, News, Order, Preferences, Request};
 
 /// How many orders are performed at once.
 const WORKERS: usize = 3;
@@ -79,7 +78,6 @@ const CLOSE_WITHIN: Duration = Duration::from_secs(3);
 /// The threads end with it.
 pub struct Workers {
     slow: Sender<Order>,
-    desk: Arc<Desk>,
     /// What is written, in its order; `None` once it closes.
     writer: Option<Sender<Order>>,
     /// Closed once all is written, and told to the server.
@@ -92,8 +90,6 @@ struct Desk {
     habits: Mutex<Notes<Habit>>,
     owed: Arc<Owed>,
     copier: Copier,
-    /// The books that the reader reads, or waits for.
-    opened: Mutex<HashSet<shelf::Key>>,
     tell: Tell,
 }
 
@@ -131,7 +127,6 @@ impl Workers {
             shelves,
             kept,
             habits: Mutex::new(habits),
-            opened: Mutex::default(),
             tell,
         });
         let (slow, orders) = mpsc::channel();
@@ -149,25 +144,21 @@ impl Workers {
                 })?;
         }
         let (writer, orders) = mpsc::channel();
-        thread::Builder::new().name("writer".to_owned()).spawn({
-            let desk = Arc::clone(&desk);
-            move || desk.write(&orders, &marks)
-        })?;
+        thread::Builder::new()
+            .name("writer".to_owned())
+            .spawn(move || desk.write(&orders, &marks))?;
         Ok(Self {
             slow,
-            desk,
             writer: Some(writer),
             written,
         })
     }
 
     pub fn send(&self, order: Order) {
-        if let Order::Close(book) = &order {
-            self.desk.opened().remove(book);
-        }
         let to = match order {
             Order::Mark(..)
             | Order::Settle
+            | Order::Pages { .. }
             | Order::Close(_)
             | Order::Habit(..)
             | Order::Keep(_)
@@ -176,34 +167,11 @@ impl Workers {
             | Order::UncopySeries(_)
             | Order::Link(_)
             | Order::SignOut => self.writer.as_ref(),
-            // A book may take long to come, and the reader may give it up for
-            // another.
-            Order::Pages { book, series } => return self.open(book, series),
             _ => Some(&self.slow),
         };
         if let Some(to) = to {
             // The threads last as long as this.
             let _ = to.send(order);
-        }
-    }
-
-    fn open(&self, book: shelf::Key, series: shelf::Key) {
-        {
-            // The writer closes none in between.
-            let mut opened = self.desk.opened();
-            opened.insert(book.clone());
-            if let Ok(shelf) = self.desk.shelves.of(book.shelf) {
-                shelf.hold(&book.id);
-            }
-        }
-        let desk = Arc::clone(&self.desk);
-        let opening = thread::Builder::new().name("opening".to_owned());
-        let opening = opening.spawn(move || {
-            let pages = desk.pages(&book, &series);
-            (desk.tell)(News::Pages(book, pages))
-        });
-        if let Err(error) = opening {
-            error!(%error, "no book can be opened");
         }
     }
 }
@@ -225,10 +193,6 @@ fn next(orders: &Mutex<Receiver<Order>>) -> Option<Order> {
 impl Desk {
     fn habits(&self) -> MutexGuard<'_, Notes<Habit>> {
         self.habits.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn opened(&self) -> MutexGuard<'_, HashSet<shelf::Key>> {
-        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn perform(&self, order: Order) -> Option<News> {
@@ -272,6 +236,23 @@ impl Desk {
             } => News::SignedIn(request, server::sign_in(&found, &name, &password.0)),
             _ => return None,
         })
+    }
+
+    /// Has a book opened on a thread of its own: it may take long to come, and the
+    /// reader may give it up for another.
+    fn open(self: &Arc<Self>, request: Request, book: shelf::Key, series: shelf::Key) {
+        if let Ok(shelf) = self.shelves.of(book.shelf) {
+            shelf.hold(&book.id);
+        }
+        let (desk, key) = (Arc::clone(self), book.clone());
+        let opening = thread::Builder::new().name("opening".to_owned());
+        let opening = opening.spawn(move || {
+            let pages = desk.pages(&key, &series);
+            (desk.tell)(News::Pages(request, key, pages))
+        });
+        if let Err(error) = opening {
+            (self.tell)(News::Pages(request, book, Err(error.into())));
+        }
     }
 
     /// The pages of a book, and how its series was read last.
@@ -385,8 +366,9 @@ impl Desk {
         }
     }
 
-    /// Writes where the reader is, and what they chose.
-    fn write(&self, orders: &Receiver<Order>, marks: &Marks) {
+    /// Writes where the reader is, and what they chose. The books are opened and
+    /// closed there too, in the order that the reader does it.
+    fn write(self: &Arc<Self>, orders: &Receiver<Order>, marks: &Marks) {
         for order in orders {
             let written = match order {
                 Order::Mark(book, progress) if book.shelf == DRIVES => {
@@ -414,13 +396,17 @@ impl Desk {
                     self.keep(PREFERENCES, &preferences);
                     Ok(())
                 }
+                Order::Pages {
+                    request,
+                    book,
+                    series,
+                } => {
+                    self.open(request, book, series);
+                    Ok(())
+                }
                 Order::Close(book) => {
-                    let shelf = self.shelves.of(book.shelf);
-                    let opened = self.opened();
-                    // The reader may have opened it again in the meantime.
-                    if let Ok(shelf) = shelf
-                        && !opened.contains(&book)
-                    {
+                    // A server that was signed out of has closed its own.
+                    if let Ok(shelf) = self.shelves.of(book.shelf) {
                         shelf.close(&book.id);
                     }
                     Ok(())

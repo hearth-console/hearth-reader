@@ -13,7 +13,9 @@ use hearth_design::text_entry::Arrangement;
 use crate::copies::{Copied, Copy};
 use crate::reading::{Beside, Control, Habit, Reading, Wish};
 use crate::server::{self, Account, Found, Password};
-use crate::shelf::{self, Book, Details, Library, Pages, Part, Progress, Series, ShelfId, Size};
+use crate::shelf::{
+    self, Book, Details, Inside, Library, Pages, Part, Progress, Series, ShelfId, Size,
+};
 
 use home::notice;
 pub use home::{Home, Notice, Row, Top};
@@ -93,7 +95,7 @@ pub enum News {
     },
     /// Nothing when no shelf answered.
     Search(String, shelf::Result<Vec<Series>>),
-    Details(Request, shelf::Result<Details>),
+    Details(Request, shelf::Result<Inside>),
     Pages(shelf::Key, shelf::Result<(Pages, Habit)>),
     Settled,
     Found(Request, server::Result<Found>),
@@ -230,7 +232,8 @@ pub struct State {
     server: Option<(ShelfId, Account)>,
     preferences: Preferences,
     pub home: Home,
-    grid: Option<Grid>,
+    /// Those that are open, the one that is seen last.
+    grids: Vec<Grid>,
     series: Option<SeriesPage>,
     reading: Option<Reading>,
     /// The book that is to be read once its pages are known.
@@ -257,7 +260,7 @@ impl State {
             server,
             preferences,
             home: Home::default(),
-            grid: None,
+            grids: Vec::new(),
             series: None,
             reading: None,
             opening: None,
@@ -289,7 +292,7 @@ impl State {
     }
 
     pub fn grid(&self) -> Option<&Grid> {
-        self.grid.as_ref()
+        self.grids.last()
     }
 
     pub fn series(&self) -> Option<&SeriesPage> {
@@ -396,7 +399,7 @@ impl State {
                 result,
             } => self.learn_part(shelf, library, part, result),
             News::Search(words, found) => {
-                if let Some(grid) = &mut self.grid
+                if let Some(grid) = self.grids.last_mut()
                     && grid.subject == Subject::Search(words)
                 {
                     grid.waiting = false;
@@ -465,7 +468,7 @@ impl State {
         part: usize,
         result: shelf::Result<Part>,
     ) {
-        let Some(grid) = &mut self.grid else {
+        let Some(grid) = self.grids.last_mut() else {
             return;
         };
         let is_same = matches!(&grid.subject, Subject::Library(of, Library { id, .. })
@@ -494,13 +497,19 @@ impl State {
         }
     }
 
-    fn learn_details(&mut self, request: Request, details: shelf::Result<Details>) {
+    fn learn_details(&mut self, request: Request, inside: shelf::Result<Inside>) {
         let page = self.series.as_mut();
         let Some(page) = page.filter(|page| page.request == request) else {
             return;
         };
-        match details {
-            Ok(details) => {
+        match inside {
+            // What was taken for a series is a library.
+            Ok(Inside::Series(name)) if page.details.is_none() => {
+                let id = page.series.key.id.clone();
+                self.go_back();
+                self.open_library(Library { id, name });
+            }
+            Ok(Inside::Books(details)) => {
                 let last = details.books.len().checked_sub(1);
                 page.focus = page.focus.and_then(|focus| Some(focus.min(last?)));
                 page.series = details.series.clone();
@@ -510,7 +519,7 @@ impl State {
             }
             // What is there already stays to be seen.
             Err(error) if page.details.is_none() => page.trouble = Some(notice(&error)),
-            Err(_) => {}
+            Ok(Inside::Series(_)) | Err(_) => {}
         }
     }
 
@@ -676,7 +685,7 @@ impl State {
                 self.press(Button::Confirm);
             }
             Page::Grid => {
-                if let Some(grid) = &mut self.grid
+                if let Some(grid) = self.grids.last_mut()
                     && column < grid.series.len()
                 {
                     grid.focus = column;
@@ -828,7 +837,9 @@ impl State {
 
     fn go_back(&mut self) {
         match self.pages.pop() {
-            Some(Page::Grid) => self.grid = None,
+            Some(Page::Grid) => {
+                self.grids.pop();
+            }
             Some(Page::Series) => self.series = None,
             Some(Page::Asking) => self.asking = None,
             _ => {}
@@ -933,7 +944,7 @@ impl State {
     }
 
     fn open_grid(&mut self, subject: Subject) {
-        self.grid = Some(Grid {
+        self.grids.push(Grid {
             subject,
             series: Vec::new(),
             parts: 0,
@@ -947,7 +958,7 @@ impl State {
 
     fn press_grid(&mut self, button: Button) {
         let columns = self.columns;
-        let Some(grid) = &mut self.grid else {
+        let Some(grid) = self.grids.last_mut() else {
             return;
         };
         if button == Button::Back {

@@ -373,13 +373,7 @@ impl Shelf for Drives {
         let mut opened = lock(&self.opened);
         let path = self.path(book)?;
         let mut archive = Archive::open(&path)?;
-        if archive.page_count() == 0 {
-            return Err(Error::Damaged("there is no picture in it".to_owned()));
-        }
-        let pages = Pages {
-            sizes: archive.sizes(),
-            flow: archive.about()?.flow,
-        };
+        let pages = archive.describe()?;
         *opened = Some((path, archive));
         Ok(pages)
     }

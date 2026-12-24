@@ -65,7 +65,7 @@ impl Table {
         drives: Arc<Drives>,
         preferences: Preferences,
     ) -> io::Result<Self> {
-        let shelves = Arc::new(Shelves::new(Arc::clone(&drives), store));
+        let shelves = Arc::new(Shelves::new(Arc::clone(&drives), store, kept.read()));
         let account = kept.account().unwrap_or_else(|error| {
             warn!(%error, "the server has to be linked again");
             None

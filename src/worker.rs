@@ -17,7 +17,7 @@ use crate::marks::{Marks, Owed};
 use crate::notes::Notes;
 use crate::reading::Habit;
 use crate::server::{self, Account};
-use crate::shelf::{self, Book, Progress, ShelfId};
+use crate::shelf::{self, Book, Inside, Progress, ShelfId};
 use crate::shelves::Shelves;
 use crate::state::{DRIVES, HomeRows, News, Order, Preferences};
 
@@ -27,6 +27,8 @@ const WORKERS: usize = 3;
 const ACCOUNT: &str = "account.json";
 const PREFERENCES: &str = "preferences.json";
 const PLACES: &str = "places.json";
+/// Of the books of a catalogue.
+const READ: &str = "read.json";
 const HABITS: &str = "habits.json";
 const MARKS: &str = "marks.json";
 
@@ -57,6 +59,11 @@ impl Kept {
 
     pub fn habits(&self) -> io::Result<Notes<Habit>> {
         Notes::open(self.0.join(HABITS))
+    }
+
+    /// The file that tells where those of a server were, if it cannot.
+    pub fn read(&self) -> PathBuf {
+        self.0.join(READ)
     }
 
     /// What the server has not heard yet.
@@ -209,12 +216,11 @@ impl Desk {
                 News::Search(words, found)
             }
             Order::Details(request, key) => {
-                let details = shelf(key.shelf).and_then(|it| it.details(&key.id));
-                let details = details.map(|mut details| {
+                let mut inside = shelf(key.shelf).and_then(|it| it.open(&key.id));
+                if let Ok(Inside::Books(details)) = &mut inside {
                     self.recall(&mut details.books);
-                    details
-                });
-                News::Details(request, details)
+                }
+                News::Details(request, inside)
             }
             Order::Pages { book, series } => {
                 let pages = shelf(book.shelf).and_then(|it| it.pages(&book.id));

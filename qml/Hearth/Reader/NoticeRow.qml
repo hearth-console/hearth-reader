@@ -39,7 +39,7 @@ Item {
             text: {
                 switch (root.notice) {
                 case "link":
-                    return qsTr("Plug in a USB drive with your comics, or link your Komga or Kavita server.");
+                    return qsTr("Plug in a USB drive with your comics, or link your Komga, Kavita or OPDS server.");
                 case "unreachable":
                     return qsTr("Check that it is turned on, and on the same network.");
                 default:

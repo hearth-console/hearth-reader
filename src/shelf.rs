@@ -10,7 +10,7 @@ use crate::server;
 pub type ShelfId = usize;
 
 /// What tells one series or book from the others. The `id` only has letters,
-/// digits and hyphens.
+/// digits, hyphens and underscores.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
     pub shelf: ShelfId,
@@ -106,6 +106,14 @@ impl Details {
             .or_else(|| self.books.iter().position(|book| !book.progress.finished))
             .or_else(|| (!self.books.is_empty()).then_some(0))
     }
+}
+
+/// What is found when a series is opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inside {
+    Books(Details),
+    /// It has this title, and holds other series, as a library does.
+    Series(String),
 }
 
 /// The book to go on with in each series under way, the last read first.
@@ -213,6 +221,10 @@ pub trait Shelf: Send + Sync {
     fn all(&self, library: Option<&str>, part: usize) -> Result<Part>;
     fn search(&self, words: &str) -> Result<Vec<Series>>;
     fn details(&self, series: &str) -> Result<Details>;
+    /// The same, for a series that may hold others.
+    fn open(&self, series: &str) -> Result<Inside> {
+        self.details(series).map(Inside::Books)
+    }
     fn pages(&self, book: &str) -> Result<Pages>;
     /// The file of the picture of a page, from 0.
     fn page(&self, book: &str, index: usize) -> Result<Vec<u8>>;

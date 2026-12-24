@@ -11,7 +11,7 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::naming;
-use crate::shelf::{self, Error, Flow, Result, Size};
+use crate::shelf::{self, Error, Flow, Pages, Result, Size};
 
 /// The extensions of the files that are books, in small letters.
 const BOOKS: [&str; 2] = ["cbz", "zip"];
@@ -81,15 +81,34 @@ impl Archive {
             }
             (Inside::Directory(path.to_owned()), names)
         } else {
-            let archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
-            let names = archive.file_names().flatten().map(Cow::into_owned);
-            let names = names.collect();
-            (Inside::Zip(Box::new(archive)), names)
+            return Self::of(File::open(path)?);
         };
-        let mut pages: Vec<String> = names;
+        Ok(Self::new(inside, names))
+    }
+
+    /// The book that this file holds.
+    pub fn of(file: File) -> Result<Self> {
+        let archive = ZipArchive::new(BufReader::new(file))?;
+        let names = archive.file_names().flatten().map(Cow::into_owned);
+        let names = names.collect();
+        Ok(Self::new(Inside::Zip(Box::new(archive)), names))
+    }
+
+    fn new(inside: Inside, mut pages: Vec<String>) -> Self {
         pages.retain(|name| is_picture(Path::new(name)) && !name.split('/').any(is_hidden));
         pages.sort_by(|a, b| naming::order(a, b));
-        Ok(Self { inside, pages })
+        Self { inside, pages }
+    }
+
+    /// What it shows before its first picture is read.
+    pub fn describe(&mut self) -> Result<Pages> {
+        if self.pages.is_empty() {
+            return Err(Error::Damaged("there is no picture in it".to_owned()));
+        }
+        Ok(Pages {
+            sizes: self.sizes(),
+            flow: self.about()?.flow,
+        })
     }
 
     pub fn page_count(&self) -> usize {
@@ -103,7 +122,7 @@ impl Archive {
     }
 
     /// The size of each page, from the start of its file.
-    pub fn sizes(&mut self) -> Vec<Option<Size>> {
+    fn sizes(&mut self) -> Vec<Option<Size>> {
         let sizes = self.pages.iter().map(|name| match &mut self.inside {
             Inside::Directory(directory) => size(File::open(directory.join(name)).ok()?),
             Inside::Zip(archive) => size(archive.by_name(name).ok()?),

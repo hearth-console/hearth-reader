@@ -25,5 +25,5 @@ To read from a real Komga and a real Kavita, with Docker:
 
 ```sh
 tests/servers/start.py /tmp/comics
-HEARTH_READER_SERVERS="localhost:25600 localhost:5000" cargo test --test servers -- --ignored
+HEARTH_READER_SERVERS="localhost:25600 localhost:5000" cargo test --test servers a_reader_reads_from_each_server -- --ignored
 ```

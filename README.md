@@ -12,7 +12,7 @@ Pick up a controller or touch the screen, choose something, read.
 
 </div>
 
-Hearth Reader opens what you already have: the comics on a USB drive, and the library of a [Komga](https://komga.org) or [Kavita](https://www.kavitareader.com) server.
+Hearth Reader opens what you already have: the comics on a USB drive, and the library of a [Komga](https://komga.org) or [Kavita](https://www.kavitareader.com) server, or of any other with an [OPDS](https://opds.io) catalogue.
 
 It is made for [Hearth](https://github.com/hearth-console/hearth), a console system for the PC, and also runs on its own on Linux.
 
@@ -22,7 +22,7 @@ It is made for [Hearth](https://github.com/hearth-console/hearth), a console sys
 ## What it does
 
 - **Plug in a drive and read.** Series and volumes are recognised from their file names, with no server or network.
-- **Your whole server.** Every library of a Komga or Kavita server is there, and your page follows you between your devices.
+- **Your whole server.** Every library of a Komga or Kavita server is there, and your page follows you between your devices. An OPDS catalogue cannot be told your page, which stays on this one.
 - **On a train too.** Keep a series or a book of a server on the device, read it without a connection, and the server learns your page when it is back.
 - **Each kind as it is meant to be read.** One page or two side by side, from left to right or from right to left, or one long strip. It is chosen for you where the book tells, and remembered for each series.
 - **Close enough to read.** Enlarge a page with the triggers, and the next button goes from one part of it to the next.
@@ -35,8 +35,8 @@ It is made for [Hearth](https://github.com/hearth-console/hearth), a console sys
 
 | Stage | What |
 |---|---|
-| **Works today** | CBZ files on drives, Komga, Kavita, search, reading a server's books without a connection |
-| **Next** | OPDS servers, CBR and CB7 files, installing it from Hearth |
+| **Works today** | CBZ files on drives, Komga, Kavita, OPDS catalogues, search, reading a server's books without a connection |
+| **Next** | CBR and CB7 files, installing it from Hearth |
 
 It is tested on computers without a graphics card, and has not been tried on a real television or tablet yet.
 

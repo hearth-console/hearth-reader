@@ -3,9 +3,11 @@
 
 pub mod kavita;
 pub mod komga;
+pub mod opds;
 
 use std::fmt;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +17,7 @@ use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::{Agent, Body, RequestBuilder, ResponseExt};
 
+use crate::notes::Notes;
 use crate::shelf::{Shelf, ShelfId};
 
 /// How the application names itself to a server.
@@ -86,16 +89,20 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Kind {
     Komga,
     Kavita,
+    /// Any server that has a catalogue.
+    Opds,
 }
 
 impl Kind {
-    const ALL: [Self; 2] = [Self::Komga, Self::Kavita];
+    /// The most able first: some have a catalogue too.
+    const ALL: [Self; 3] = [Self::Komga, Self::Kavita, Self::Opds];
 
     /// As its readers know it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Komga => "Komga",
             Self::Kavita => "Kavita",
+            Self::Opds => "OPDS",
         }
     }
 
@@ -104,20 +111,27 @@ impl Kind {
         self == Self::Komga
     }
 
-    /// The port that it listens to unless its owner changed it.
-    fn port(self) -> u16 {
+    /// The port that it listens to unless its owner changed it, if it has one.
+    fn port(self) -> Option<u16> {
         match self {
-            Self::Komga => 25600,
-            Self::Kavita => 5000,
+            Self::Komga => Some(25600),
+            Self::Kavita => Some(5000),
+            Self::Opds => None,
         }
     }
 
-    /// The address where a server of this kind answers, if any does.
-    fn answers(self, site: &Site) -> Result<Option<String>> {
-        match self {
-            Self::Komga => komga::answers(site),
-            Self::Kavita => kavita::answers(site),
-        }
+    /// The server of this kind that answers there, if any does.
+    fn answers(self, site: &Site) -> Result<Option<Found>> {
+        let address = match self {
+            Self::Komga => komga::answers(site)?,
+            Self::Kavita => kavita::answers(site)?,
+            Self::Opds => return opds::answers(site),
+        };
+        Ok(address.map(|address| Found {
+            kind: self,
+            address,
+            is_open: false,
+        }))
     }
 }
 
@@ -125,8 +139,10 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub kind: Kind,
-    /// Without a slash at its end.
+    /// Without a slash at its end, but for that of a catalogue.
     pub address: String,
+    /// Whether anyone can read there, without a name nor a password.
+    pub is_open: bool,
 }
 
 /// A reader who is signed in, to be kept from one run to the next.
@@ -135,14 +151,30 @@ pub struct Account {
     pub kind: Kind,
     pub address: String,
     pub name: String,
-    /// Stands for the password, which is not kept.
+    /// Stands for the password, which is not kept where the server has something
+    /// else to give.
     key: String,
+}
+
+impl Account {
+    /// Where the server is, for the reader to see. The rest of the address of a
+    /// catalogue may hold a key.
+    pub fn site(&self) -> &str {
+        let rest = self.address.split_once("://").map_or("", |(_, rest)| rest);
+        match rest.split_once('/') {
+            Some((_, path)) if self.kind == Kind::Opds => {
+                &self.address[..self.address.len() - path.len() - 1]
+            }
+            _ => &self.address,
+        }
+    }
 }
 
 impl fmt::Debug for Account {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Never the key: this may end up in a journal.
-        write!(formatter, "{:?} at {}", self.kind, self.address)
+        // Never the key, which may be in the address too: this may end up in a
+        // journal.
+        write!(formatter, "{:?}", self.kind)
     }
 }
 
@@ -157,7 +189,7 @@ pub fn find(typed: &str) -> Result<Found> {
         let site = Site::unknown(&address);
         for kind in kinds {
             match kind.answers(&site) {
-                Ok(Some(address)) => return Ok(Found { kind, address }),
+                Ok(Some(found)) => return Ok(found),
                 Ok(None) => is_something_there = true,
                 // The addresses that are left are less safe.
                 Err(error @ Error::Untrusted(_)) => return Err(error),
@@ -194,7 +226,7 @@ fn candidates(typed: &str) -> Vec<(Vec<Kind>, String)> {
     let path = &typed[host.len()..];
     Kind::ALL
         .into_iter()
-        .map(|kind| (vec![kind], format!("http://{host}:{}{path}", kind.port())))
+        .filter_map(|kind| Some((vec![kind], format!("http://{host}:{}{path}", kind.port()?))))
         .chain([
             (all(), format!("https://{typed}")),
             (all(), format!("http://{typed}")),
@@ -205,25 +237,32 @@ fn candidates(typed: &str) -> Vec<(Vec<Kind>, String)> {
 /// Signs a reader in.
 pub fn sign_in(found: &Found, name: &str, password: &str) -> Result<Account> {
     let site = Site::new(&found.address, None);
-    let key = match found.kind {
-        Kind::Komga => komga::sign_in(&site, name, password)?,
-        Kind::Kavita => kavita::sign_in(&site, name, password)?,
+    let address = found.address.clone();
+    let (address, key) = match found.kind {
+        Kind::Komga => (address, komga::sign_in(&site, name, password)?),
+        Kind::Kavita => (address, kavita::sign_in(&site, name, password)?),
+        Kind::Opds => opds::sign_in(&address, name, password)?,
     };
     Ok(Account {
         kind: found.kind,
-        address: found.address.clone(),
+        address,
         name: name.to_owned(),
         key,
     })
 }
 
-/// What the reader of this account can read.
-pub fn open(account: &Account, shelf: ShelfId) -> Arc<dyn Shelf> {
+/// What the reader of this account can read. Where they are in each book is kept
+/// in the file `places` when the server cannot be told.
+pub fn open(account: &Account, shelf: ShelfId, places: &Path) -> io::Result<Arc<dyn Shelf>> {
     let site = Site::new(&account.address, Some(&account.key));
-    match account.kind {
+    Ok(match account.kind {
         Kind::Komga => Arc::new(komga::Komga::new(site, shelf)),
         Kind::Kavita => Arc::new(kavita::Kavita::new(site, &account.key, shelf)),
-    }
+        Kind::Opds => {
+            let places = Notes::open(places.to_owned())?;
+            Arc::new(opds::Opds::new(account, shelf, places).map_err(io::Error::other)?)
+        }
+    })
 }
 
 fn agent(redirects: u32) -> Agent {

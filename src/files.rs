@@ -21,6 +21,11 @@ pub fn data() -> Option<PathBuf> {
     directory("XDG_DATA_HOME", ".local/share")
 }
 
+/// What can be fetched again.
+pub fn cache() -> Option<PathBuf> {
+    directory("XDG_CACHE_HOME", ".cache")
+}
+
 fn directory(variable: &str, at_home: &str) -> Option<PathBuf> {
     env::var_os(variable)
         .map(PathBuf::from)

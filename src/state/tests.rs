@@ -81,7 +81,7 @@ fn homes(state: &State) -> [Order; 2] {
 /// The answer about the series that is open.
 fn describe(state: &mut State, details: shelf::Result<Details>) {
     let request = state.series.as_ref().map_or(0, |page| page.request);
-    state.learn(News::Details(request, details));
+    state.learn(News::Details(request, details.map(Inside::Books)));
 }
 
 /// A drive with two series, on the home screen.
@@ -524,6 +524,7 @@ fn a_server_is_linked_step_by_step() -> TestResult {
     let found = Found {
         kind: server::Kind::Komga,
         address: "http://example.org".to_owned(),
+        is_open: false,
     };
     state.learn(News::Found(2, Ok(found.clone())));
     assert_eq!(question(&state), Some(Question::Name));
@@ -560,6 +561,7 @@ fn a_late_answer_is_not_taken_for_another() -> TestResult {
         Ok(Found {
             kind: server::Kind::Komga,
             address: address.to_owned(),
+            is_open: false,
         })
     };
     state.learn(News::Found(2, found("http://wrong.org")));
@@ -575,6 +577,71 @@ fn a_late_answer_is_not_taken_for_another() -> TestResult {
     state.learn(News::SignedIn(5, Ok(account()?)));
     assert_eq!(state.take_orders(), []);
     assert_eq!(question(&state), Some(Question::Password));
+    Ok(())
+}
+
+#[test]
+fn a_catalogue_that_is_open_asks_for_no_name() -> TestResult {
+    let mut state = state();
+    state.choose(0, 1);
+    state.choose(0, 0);
+    type_text(&mut state, "example.org");
+    state.take_orders();
+    let found = Found {
+        kind: server::Kind::Opds,
+        address: "http://example.org/opds".to_owned(),
+        is_open: true,
+    };
+    state.learn(News::Found(2, Ok(found.clone())));
+    let sign_in = Order::SignIn {
+        request: 2,
+        found,
+        name: String::new(),
+        password: Password(String::new()),
+    };
+    assert_eq!(state.take_orders(), [sign_in]);
+    state.learn(News::SignedIn(2, Ok(account()?)));
+    assert_eq!(state.page(), Page::Home);
+    Ok(())
+}
+
+#[test]
+fn a_series_that_holds_others_opens_as_a_library() -> TestResult {
+    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
+    let latest = row(Some(library("All")), vec![series(SERVER, "Comics")], false);
+    let rows = HomeRows {
+        started: Vec::new(),
+        latest: vec![latest],
+    };
+    bring(&mut state, SERVER, Ok(rows));
+    let subject = |state: &State| state.grid().map(|grid| grid.subject.clone());
+    for (inside, outside) in [("Comics", None), ("Belgium", Some("Comics"))] {
+        press(&mut state, &[Button::Confirm]);
+        assert_eq!(state.page(), Page::Series);
+        let request = state.series.as_ref().map_or(0, |page| page.request);
+        let name = Inside::Series(inside.to_owned());
+        state.learn(News::Details(request, Ok(name)));
+        assert_eq!(state.page(), Page::Grid);
+        let library = Subject::Library(SERVER, library(inside));
+        assert_eq!(subject(&state), Some(library));
+        assert_eq!(state.grids.len(), 1 + usize::from(outside.is_some()));
+        state.learn(News::Part {
+            shelf: SERVER,
+            library: Some(inside.to_owned()),
+            part: 0,
+            result: Ok(Part {
+                series: vec![series(SERVER, "Belgium")],
+                more: false,
+            }),
+        });
+    }
+    press(&mut state, &[Button::Back]);
+    assert_eq!(
+        subject(&state),
+        Some(Subject::Library(SERVER, library("Comics")))
+    );
+    press(&mut state, &[Button::Back]);
+    assert_eq!((state.page(), subject(&state)), (Page::Home, None));
     Ok(())
 }
 

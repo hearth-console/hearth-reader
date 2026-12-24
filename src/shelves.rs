@@ -2,6 +2,7 @@
 //! is linked, if any.
 
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::backed::Backed;
@@ -14,6 +15,8 @@ use crate::state::DRIVES;
 pub struct Shelves {
     drives: Arc<Drives>,
     store: Store,
+    /// Where the reader is in the books of a server that cannot be told.
+    places: PathBuf,
     linked: Mutex<Linked>,
 }
 
@@ -34,10 +37,11 @@ struct Server {
 }
 
 impl Shelves {
-    pub fn new(drives: Arc<Drives>, store: Store) -> Self {
+    pub fn new(drives: Arc<Drives>, store: Store, places: PathBuf) -> Self {
         Self {
             drives,
             store,
+            places,
             linked: Mutex::new(Linked {
                 server: None,
                 next: DRIVES + 1,
@@ -56,7 +60,7 @@ impl Shelves {
         linked.next += 1;
         let name = format!("{} {}", account.address, account.name);
         let copies = Arc::new(self.store.open(&name, id)?);
-        let itself = server::open(account, id);
+        let itself = server::open(account, id, &self.places)?;
         linked.server = Some(Server {
             id,
             name,

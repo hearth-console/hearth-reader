@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -28,7 +29,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 type Asked = Vec<String>;
 
 /// A status, a header and a body.
-type Answer = (u16, String, String);
+type Answer = (u16, String, Vec<u8>);
 
 fn read(stream: &TcpStream) -> io::Result<Asked> {
     let mut reader = BufReader::new(stream);
@@ -56,6 +57,13 @@ const AWAY: u16 = 0;
 fn serve(
     answer: impl Fn(&str) -> Answer + Send + 'static,
 ) -> io::Result<(SocketAddr, Receiver<Asked>)> {
+    serve_asked(move |asked| answer(asked.first().map_or("", String::as_str)))
+}
+
+/// The same, from all that it is asked.
+fn serve_asked(
+    answer: impl Fn(&Asked) -> Answer + Send + 'static,
+) -> io::Result<(SocketAddr, Receiver<Asked>)> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let address = listener.local_addr()?;
     let (asks, asked) = mpsc::channel();
@@ -63,8 +71,7 @@ fn serve(
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
             let Ok(request) = read(&stream) else { continue };
-            let first = request.first().cloned().unwrap_or_default();
-            let (status, header, body) = answer(&first);
+            let (status, header, body) = answer(&request);
             let _ = asks.send(request);
             if status == AWAY {
                 continue;
@@ -73,15 +80,16 @@ fn serve(
             let _ = write!(
                 stream,
                 "HTTP/1.1 {status} Any\r\n{header}\r\nContent-Length: {length}\r\n\
-                 Connection: close\r\n\r\n{body}"
+                 Connection: close\r\n\r\n"
             );
+            let _ = stream.write_all(&body);
         }
     });
     Ok((address, asked))
 }
 
 fn plain(status: u16, body: &str) -> Answer {
-    (status, "X-Any: any".to_owned(), body.to_owned())
+    (status, "X-Any: any".to_owned(), body.into())
 }
 
 /// A Komga that lets anyone in.
@@ -107,7 +115,7 @@ fn is_told_a_secret(asked: &Receiver<Asked>) -> bool {
 fn redirect(to: SocketAddr) -> impl Fn(&str) -> Answer {
     move |first| {
         let path = first.split(' ').nth(1).unwrap_or_default();
-        (302, format!("Location: http://{to}{path}"), String::new())
+        (302, format!("Location: http://{to}{path}"), Vec::new())
     }
 }
 
@@ -144,7 +152,7 @@ fn a_server_that_leads_elsewhere_does_not_give_the_key_away() -> TestResult {
             komga(first)
         }
     })?;
-    let shelf = server::open(&sign_in(server)?, 1);
+    let shelf = server::open(&sign_in(server)?, 1, Path::new("read.json"))?;
     shelf.mark("book", PLACE)?;
     is_moved.store(true, Ordering::Relaxed);
     assert!(shelf.mark("book", PLACE).is_err());
@@ -165,7 +173,11 @@ impl Owing {
         let places = Notes::open(state.path().join("places.json"))?;
         let drives = Arc::new(Drives::new(DRIVES, places));
         Ok(Self {
-            shelves: Arc::new(Shelves::new(drives, Store::new(state.path().join("books")))),
+            shelves: Arc::new(Shelves::new(
+                drives,
+                Store::new(state.path().join("books")),
+                state.path().join("read.json"),
+            )),
             state,
         })
     }
@@ -345,5 +357,72 @@ fn a_copied_book_is_read_without_its_server() -> TestResult {
     let left = fs::read_dir(own.ok_or("no copies")??.path())?;
     let left: io::Result<Vec<_>> = left.map(|entry| Ok(entry?.file_name())).collect();
     assert_eq!(left?, ["series.json"]);
+    Ok(())
+}
+
+/// A catalogue whose books are only there as files, behind a password.
+fn catalogue(first: &str, password: &str) -> Result<Answer, Box<dyn std::error::Error>> {
+    let path = first.split(' ').nth(1).unwrap_or_default();
+    if password != "authorization: basic cmvhzgvyonbhc3n3b3jk" {
+        let asks = "WWW-Authenticate: Basic realm=\"comics\"".to_owned();
+        return Ok((401, asks, Vec::new()));
+    }
+    Ok(match path {
+        "/opds" => plain(
+            200,
+            r#"<feed><title>Home</title><entry><id>all</id><title>All</title>
+               <link type="application/atom+xml" href="/opds/all"/></entry></feed>"#,
+        ),
+        "/opds/all" => plain(
+            200,
+            r#"<feed><title>All</title><entry><id>1</id><title>Blake</title>
+               <link rel="http://opds-spec.org/acquisition" type="application/x-cbz" href="/1"/>
+               </entry></feed>"#,
+        ),
+        "/1" => {
+            let mut book = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+            for page in ["1.png", "2.png"] {
+                book.start_file(page, zip::write::SimpleFileOptions::default())?;
+                book.write_all(page.as_bytes())?;
+            }
+            let book = book.finish()?.into_inner();
+            (200, "X-Any: any".to_owned(), book)
+        }
+        _ => plain(404, ""),
+    })
+}
+
+#[test]
+fn a_catalogue_is_read_from_its_files() -> TestResult {
+    let (server, asked) = serve_asked(|asked| {
+        let is_password = |line: &&String| line.starts_with("authorization");
+        let password = asked.iter().find(is_password).map_or("", String::as_str);
+        catalogue(&asked[0], password).unwrap_or_else(|_| plain(500, ""))
+    })?;
+    let account = sign_in(server)?;
+    assert_eq!(account.address, format!("http://{server}/opds"));
+    assert_eq!(account.kind, server::Kind::Opds);
+
+    let state = tempfile::tempdir()?;
+    let places = state.path().join("read.json");
+    let shelf = server::open(&account, 1, &places)?;
+    let libraries = shelf.libraries()?;
+    assert_eq!(libraries[0].name, "All");
+    let series = shelf.latest(Some(&libraries[0].id))?.series;
+    let details = shelf.details(&series[0].key.id)?;
+    let book = &details.books[0].key.id;
+    assert_eq!(shelf.pages(book)?.sizes, [None, None]);
+    assert_eq!(shelf.page(book, 1)?, b"2.png");
+    let downloads = asked.try_iter().filter(|it| it[0].starts_with("get /1 "));
+    assert_eq!(downloads.count(), 1);
+    assert!(shelf.started()?.is_empty());
+
+    // Where the reader is stays here, for when the application starts again.
+    let place = Progress { page: 1, ..PLACE };
+    shelf.mark(book, place)?;
+    let shelf = server::open(&account, 1, &places)?;
+    let started = shelf.started()?;
+    assert_eq!((&started[0].key.id, started[0].progress), (book, place));
+    assert_eq!(shelf.page(book, 0)?, b"1.png");
     Ok(())
 }

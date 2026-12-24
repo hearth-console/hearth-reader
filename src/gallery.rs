@@ -338,6 +338,7 @@ mod tests {
             Arc::new(Shelves::new(
                 Arc::new(drives),
                 Store::new(state.path().join("books")),
+                state.path().join("read.json"),
             )),
             Box::new(move |_, page, _| {
                 let _ = learns.send(page);

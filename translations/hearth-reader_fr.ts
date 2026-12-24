@@ -20,10 +20,6 @@
         <translation>Chercher une série</translation>
     </message>
     <message>
-        <source>Komga or Kavita. For example: 192.168.1.20</source>
-        <translation>Komga ou Kavita. Par exemple&#xa0;: 192.168.1.20</translation>
-    </message>
-    <message>
         <source>The one you use on %1.</source>
         <extracomment>%1 is the kind of the server: &quot;Kavita&quot;.</extracomment>
         <translation>Celui que vous utilisez sur %1.</translation>
@@ -68,6 +64,10 @@
         <source>On %1, it is an email address.</source>
         <extracomment>%1 is the kind of the server: &quot;Komga&quot;.</extracomment>
         <translation>Sur %1, c’est une adresse e-mail.</translation>
+    </message>
+    <message>
+        <source>Komga, Kavita, or an OPDS catalogue. For example: 192.168.1.20</source>
+        <translation>Komga, Kavita ou un catalogue OPDS. Par exemple&#xa0;: 192.168.1.20</translation>
     </message>
 </context>
 <context>
@@ -293,10 +293,6 @@
         <translation>Rien à lire pour l’instant</translation>
     </message>
     <message>
-        <source>Plug in a USB drive with your comics, or link your Komga or Kavita server.</source>
-        <translation>Branchez une clé USB avec vos BD et vos mangas, ou reliez votre serveur Komga ou Kavita.</translation>
-    </message>
-    <message>
         <source>Check that it is turned on, and on the same network.</source>
         <translation>Vérifiez qu’il est allumé, et sur le même réseau.</translation>
     </message>
@@ -311,6 +307,10 @@
     <message>
         <source>Try again</source>
         <translation>Réessayer</translation>
+    </message>
+    <message>
+        <source>Plug in a USB drive with your comics, or link your Komga, Kavita or OPDS server.</source>
+        <translation>Branchez une clé USB avec vos BD et vos mangas, ou reliez votre serveur Komga, Kavita ou OPDS.</translation>
     </message>
 </context>
 <context>
@@ -441,10 +441,6 @@
         <translation>Serveur de BD</translation>
     </message>
     <message>
-        <source>Komga or Kavita, on a computer of your home or elsewhere.</source>
-        <translation>Komga ou Kavita, sur un ordinateur chez vous ou ailleurs.</translation>
-    </message>
-    <message>
         <source>Signed in as %1, at %2.</source>
         <extracomment>%1 is an account, and %2 the address of a server.</extracomment>
         <translation>Connecté en tant que %1, à %2.</translation>
@@ -473,6 +469,15 @@
     <message>
         <source>Sign out</source>
         <translation>Se déconnecter</translation>
+    </message>
+    <message>
+        <source>Komga, Kavita or OPDS, on a computer of your home or elsewhere.</source>
+        <translation>Komga, Kavita ou OPDS, sur un ordinateur chez vous ou ailleurs.</translation>
+    </message>
+    <message>
+        <source>Linked to %1.</source>
+        <extracomment>%1 is the address of a server.</extracomment>
+        <translation>Relié à %1.</translation>
     </message>
 </context>
 <context>

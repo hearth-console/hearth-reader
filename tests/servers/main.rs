@@ -4,14 +4,25 @@
 //! tests/servers/start.py DIRECTORY
 //! HEARTH_READER_SERVERS="localhost:25600 localhost:5000" cargo test --test servers -- --ignored
 //! ```
+//!
+//! `HEARTH_READER_CATALOGUES` has the addresses of catalogues in the same way.
 
 use std::env;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
 
+use hearth_reader::copier::{Copier, Step};
+use hearth_reader::copies::Store;
+use hearth_reader::drive::Drives;
 use hearth_reader::naming::Kind;
+use hearth_reader::notes::Notes;
 use hearth_reader::picture;
 use hearth_reader::room::Room;
-use hearth_reader::server::{self, Error};
-use hearth_reader::shelf::{Cover, Flow, Progress, Shelf};
+use hearth_reader::server::{self, Account, Error};
+use hearth_reader::shelf::{Cover, Details, Flow, Inside, Progress, Shelf};
+use hearth_reader::shelves::Shelves;
+use hearth_reader::state::DRIVES;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -84,6 +95,94 @@ fn read(shelf: &dyn Shelf) -> TestResult {
     Ok(())
 }
 
+/// Keeps a book on this device, and compares it with that of the server.
+fn copy(account: &Account) -> TestResult {
+    let state = tempfile::tempdir()?;
+    let within = |name: &str| state.path().join(name);
+    let drives = Drives::new(DRIVES, Notes::open(within("places.json"))?);
+    let store = Store::new(within("books"));
+    let shelves = Arc::new(Shelves::new(Arc::new(drives), store, within("read.json")));
+    let id = shelves.link(account)?;
+    let (server, copies) = shelves.copied().ok_or("no server")?;
+    let details = first_series(&*server)?;
+    let book = details.books[0].key.clone();
+    copies.want(&details, std::slice::from_ref(&book))?;
+    let (tells, told) = mpsc::channel();
+    let _copier = Copier::start(
+        Arc::clone(&shelves),
+        Box::new(move |_, step| step == Step::UnderWay || tells.send(()).is_ok()),
+    )?;
+    told.recv_timeout(Duration::from_secs(60))?;
+    assert_eq!(copies.copied().series[0].key, details.series.key);
+    let pages = shelves.of(id)?.pages(&book.id)?;
+    assert_eq!(pages.sizes.len(), details.books[0].pages);
+    for index in 0..pages.sizes.len() {
+        let copy = copies.page(&book.id, index).ok_or("no page")?;
+        assert_eq!(copy, server.page(&book.id, index)?);
+    }
+    Ok(())
+}
+
+/// The first series with books, below as many others as there are.
+fn first_series(shelf: &dyn Shelf) -> Result<Details, Box<dyn std::error::Error>> {
+    for library in shelf.libraries()? {
+        let mut within = library.id;
+        while let Some(series) = shelf.all(Some(&within), 0)?.series.into_iter().next() {
+            match shelf.open(&series.key.id)? {
+                Inside::Books(details) if details.books.is_empty() => break,
+                Inside::Books(details) => return Ok(details),
+                Inside::Series(_) => within = series.key.id,
+            }
+        }
+    }
+    Err("no series".into())
+}
+
+/// Each address is that of a catalogue, with the name and the password if any.
+#[test]
+#[ignore = "needs servers"]
+fn a_reader_reads_from_each_catalogue() -> TestResult {
+    for address in env::var("HEARTH_READER_CATALOGUES")?.split_whitespace() {
+        let found = server::find(address)?;
+        assert_eq!(found.kind, server::Kind::Opds);
+        let name = if found.is_open {
+            ""
+        } else {
+            "reader@example.org"
+        };
+        let account = server::sign_in(&found, name, PASSWORD)?;
+        let state = tempfile::tempdir()?;
+        let shelf = server::open(&account, 0, &state.path().join("read.json"))?;
+        let details = first_series(&*shelf)?;
+        let book = &details.books[0];
+        println!(
+            "{}, {} pages: {}",
+            details.series.title, book.pages, book.name.number
+        );
+        let room = Room::new(0, 1);
+        let pages = shelf.pages(&book.key.id)?;
+        picture::decode(&shelf.page(&book.key.id, 0)?, &room)?;
+        picture::decode(&shelf.page(&book.key.id, pages.sizes.len() - 1)?, &room)?;
+        for cover in [
+            Cover::Series(details.series.key.id.clone()),
+            Cover::Book(book.key.id.clone()),
+        ] {
+            assert!(!shelf.cover(&cover)?.is_empty());
+        }
+        let place = Progress {
+            page: 1,
+            finished: false,
+            at: None,
+        };
+        shelf.mark(&book.key.id, place)?;
+        assert_eq!(shelf.started()?[0].progress, place);
+        let word = details.series.title.split(' ').next();
+        assert!(!shelf.search(word.unwrap_or_default())?.is_empty());
+        copy(&account)?;
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "needs servers"]
 fn a_reader_reads_from_each_server() -> TestResult {
@@ -93,6 +192,7 @@ fn a_reader_reads_from_each_server() -> TestResult {
         let reader = match found.kind {
             server::Kind::Komga => "reader@example.org",
             server::Kind::Kavita => "reader",
+            server::Kind::Opds => continue,
         };
         let refused = server::sign_in(&found, reader, "wrong");
         assert!(
@@ -101,7 +201,10 @@ fn a_reader_reads_from_each_server() -> TestResult {
             refused.err()
         );
         let account = server::sign_in(&found, reader, PASSWORD)?;
-        read(&*server::open(&account, 0))?;
+        let state = tempfile::tempdir()?;
+        let shelf = server::open(&account, 0, &state.path().join("read.json"))?;
+        read(&*shelf)?;
+        copy(&account)?;
     }
     Ok(())
 }

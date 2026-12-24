@@ -33,7 +33,7 @@ Item {
     function help(): string {
         switch (view.question) {
         case "address":
-            return qsTr("Komga or Kavita. For example: 192.168.1.20");
+            return qsTr("Komga, Kavita, or an OPDS catalogue. For example: 192.168.1.20");
         case "name":
             if (view.byMail)
                 //: %1 is the kind of the server: "Komga".

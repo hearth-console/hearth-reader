@@ -25,54 +25,15 @@ Item {
         width: Math.min(1290 * root.metrics.unit, root.width - 2 * x)
         spacing: root.metrics.space3
 
-        component Setting: Column {
-            id: setting
-
-            required property int place
-            required property string label
-            required property string details
-            default property alias end: line.data
-
-            width: parent.width
-            spacing: root.metrics.space2
-
-            RowFrame {
-                id: line
-
-                width: parent.width
-                metrics: root.metrics
-                focused: !root.covered && !root.reader.touch && root.view.focus === setting.place
-
-                Tap {
-                    onTapped: root.reader.choose(setting.place, 0)
-                }
-
-                UiText {
-                    x: root.metrics.rowPadding
-                    anchors.verticalCenter: parent.verticalCenter
-                    metrics: root.metrics
-                    text: setting.label
-                }
-            }
-
-            UiText {
-                x: root.metrics.rowPadding
-                width: parent.width - 2 * x
-                bottomPadding: root.metrics.space4
-                wrapMode: Text.Wrap
-                metrics: root.metrics
-                textStyle: UiText.Label
-                color: Tokens.textSecondary
-                text: setting.details
-            }
-        }
-
         Setting {
             place: 0
             label: qsTr("Comic server")
             details: {
                 if (root.view.server === undefined)
-                    return qsTr("Komga or Kavita, on a computer of your home or elsewhere.");
+                    return qsTr("Komga, Kavita or OPDS, on a computer of your home or elsewhere.");
+                if (root.view.name === undefined)
+                    //: %1 is the address of a server.
+                    return qsTr("Linked to %1.").arg(root.view.address);
                 //: %1 is an account, and %2 the address of a server.
                 return qsTr("Signed in as %1, at %2.").arg(root.view.name).arg(root.view.address);
             }
@@ -100,6 +61,48 @@ Item {
                 metrics: root.metrics
                 on: root.view.pairs === true
             }
+        }
+    }
+
+    component Setting: Column {
+        id: setting
+
+        required property int place
+        required property string label
+        required property string details
+        default property alias end: line.data
+
+        width: parent.width
+        spacing: root.metrics.space2
+
+        RowFrame {
+            id: line
+
+            width: parent.width
+            metrics: root.metrics
+            focused: !root.covered && !root.reader.touch && root.view.focus === setting.place
+
+            Tap {
+                onTapped: root.reader.choose(setting.place, 0)
+            }
+
+            UiText {
+                x: root.metrics.rowPadding
+                anchors.verticalCenter: parent.verticalCenter
+                metrics: root.metrics
+                text: setting.label
+            }
+        }
+
+        UiText {
+            x: root.metrics.rowPadding
+            width: parent.width - 2 * x
+            bottomPadding: root.metrics.space4
+            wrapMode: Text.Wrap
+            metrics: root.metrics
+            textStyle: UiText.Label
+            color: Tokens.textSecondary
+            text: setting.details
         }
     }
 

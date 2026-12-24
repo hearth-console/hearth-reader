@@ -5,7 +5,7 @@ use crate::copies::Copy;
 use crate::gallery::{self, Subject as Shown};
 use crate::naming::{Kind as Named, Name};
 use crate::reading::{Beside, Control, Display};
-use crate::server;
+use crate::server::{self, Account};
 use crate::shelf::{Book, Cover, Series};
 use crate::spread::{Placed, USUAL};
 use crate::state::{Notice, Question, Row, State, Subject, Trouble};
@@ -216,11 +216,12 @@ pub fn strip_page(state: &State, page: usize) -> Described {
 /// The `focus`, the server that is linked, if any, and what is chosen.
 pub fn settings(state: &State) -> Described {
     let server = state.server();
+    let name = server.map(|account| &*account.name);
     Described::default()
         .number("focus", state.setting)
         .text_if("server", server.map(|account| account.kind.name()))
-        .text_if("address", server.map(|account| &*account.address))
-        .text_if("name", server.map(|account| &*account.name))
+        .text_if("address", server.map(Account::site))
+        .text_if("name", name.filter(|name| !name.is_empty()))
         .with("pairs", &state.preferences().pairs)
 }
 

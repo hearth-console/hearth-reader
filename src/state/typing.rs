@@ -82,6 +82,15 @@ impl State {
             return;
         };
         match found {
+            Ok(found) if found.is_open => {
+                asking.request = Some(request);
+                self.orders.push(Order::SignIn {
+                    request,
+                    found,
+                    name: String::new(),
+                    password: Password(String::new()),
+                });
+            }
             Ok(found) => {
                 asking.found = Some(found);
                 self.ask_text(Question::Name);

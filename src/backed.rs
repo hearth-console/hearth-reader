@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use crate::copies::Copies;
 use crate::server;
 use crate::shelf::{
-    self, Book, Cover, Details, Error, Library, Pages, Part, Progress, Result, Series, Shelf,
+    self, Book, Cover, Details, Error, Inside, Library, Pages, Part, Progress, Result, Series,
+    Shelf,
 };
 
 /// How long a server that did not answer is not asked for what is here: the
@@ -85,6 +86,13 @@ impl Shelf for Backed {
         self.ask(
             |server| server.details(series),
             |copies| copies.details(series),
+        )
+    }
+
+    fn open(&self, series: &str) -> Result<Inside> {
+        self.ask(
+            |server| server.open(series),
+            |copies| copies.details(series).map(Inside::Books),
         )
     }
 

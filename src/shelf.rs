@@ -58,7 +58,7 @@ impl Progress {
 }
 
 /// Which way the pages go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Flow {
     LeftToRight,
     /// As manga is read.
@@ -108,8 +108,34 @@ impl Details {
     }
 }
 
+/// The book to go on with in each series under way, the last read first.
+pub fn started(all: impl IntoIterator<Item = Details>) -> Vec<Book> {
+    let is_under_way = |details: &Details| {
+        let mut books = details.books.iter();
+        books.any(|book| book.progress != Progress::default())
+    };
+    let all = all.into_iter().filter(is_under_way);
+    let next = all.filter_map(|details| {
+        let next = details.next()?;
+        details.books.into_iter().nth(next)
+    });
+    let mut started: Vec<Book> = next.filter(|book| !book.progress.finished).collect();
+    started.sort_by_key(|book| std::cmp::Reverse(book.progress.at));
+    started
+}
+
+/// Those whose title has all these words.
+pub fn with_words(all: impl IntoIterator<Item = Series>, words: &str) -> Vec<Series> {
+    let words = words.to_lowercase();
+    let has_all = |series: &Series| {
+        let title = series.title.to_lowercase();
+        words.split_whitespace().all(|word| title.contains(word))
+    };
+    all.into_iter().filter(has_all).collect()
+}
+
 /// The width and the height of a page, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Size {
     pub width: u32,
     pub height: u32,

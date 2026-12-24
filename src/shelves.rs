@@ -1,8 +1,11 @@
 //! The shelves that are there: that of the drives, and that of the server that
 //! is linked, if any.
 
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::backed::Backed;
+use crate::copies::{Copies, Store};
 use crate::drive::Drives;
 use crate::server::{self, Account};
 use crate::shelf::{Error, Key, Result, Shelf, ShelfId};
@@ -10,6 +13,7 @@ use crate::state::DRIVES;
 
 pub struct Shelves {
     drives: Arc<Drives>,
+    store: Store,
     linked: Mutex<Linked>,
 }
 
@@ -24,12 +28,16 @@ struct Server {
     /// Its address and the account: what belongs to a reader is not for another.
     name: String,
     shelf: Arc<dyn Shelf>,
+    copies: Arc<Copies>,
+    /// What it is, without the copies.
+    itself: Arc<dyn Shelf>,
 }
 
 impl Shelves {
-    pub fn new(drives: Arc<Drives>) -> Self {
+    pub fn new(drives: Arc<Drives>, store: Store) -> Self {
         Self {
             drives,
+            store,
             linked: Mutex::new(Linked {
                 server: None,
                 next: DRIVES + 1,
@@ -42,16 +50,21 @@ impl Shelves {
     }
 
     /// Puts the server of this account in the place of the one before.
-    pub fn link(&self, account: &Account) -> ShelfId {
+    pub fn link(&self, account: &Account) -> io::Result<ShelfId> {
         let mut linked = self.linked();
         let id = linked.next;
         linked.next += 1;
+        let name = format!("{} {}", account.address, account.name);
+        let copies = Arc::new(self.store.open(&name, id)?);
+        let itself = server::open(account, id);
         linked.server = Some(Server {
             id,
-            name: format!("{} {}", account.address, account.name),
-            shelf: server::open(account, id),
+            name,
+            shelf: Arc::new(Backed::new(Arc::clone(&itself), Arc::clone(&copies))),
+            copies,
+            itself,
         });
-        id
+        Ok(id)
     }
 
     /// Holds no drive any more, once the reader is done with a book.
@@ -59,8 +72,24 @@ impl Shelves {
         self.drives.close();
     }
 
-    pub fn unlink(&self) {
+    /// Forgets the server, and removes what is kept of it.
+    pub fn unlink(&self) -> io::Result<()> {
         self.linked().server = None;
+        self.store.clear()
+    }
+
+    /// The copies of the books of this server.
+    pub fn copies(&self, id: ShelfId) -> Option<Arc<Copies>> {
+        let linked = self.linked();
+        let server = linked.server.as_ref().filter(|server| server.id == id)?;
+        Some(Arc::clone(&server.copies))
+    }
+
+    /// The server to copy from, and the copies.
+    pub fn copied(&self) -> Option<(Arc<dyn Shelf>, Arc<Copies>)> {
+        let linked = self.linked();
+        let server = linked.server.as_ref()?;
+        Some((Arc::clone(&server.itself), Arc::clone(&server.copies)))
     }
 
     pub fn of(&self, id: ShelfId) -> Result<Arc<dyn Shelf>> {

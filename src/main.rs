@@ -11,6 +11,7 @@ use cxx_qt_lib::QGuiApplication;
 use hearth_controller::buttons::Button;
 use hearth_design::text_entry::Arrangement;
 use hearth_reader::bridge::window::{self, Window};
+use hearth_reader::copies::Store;
 use hearth_reader::drive::Drives;
 use hearth_reader::state::{DRIVES, Preferences};
 use hearth_reader::table::Table;
@@ -72,6 +73,8 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
     window::install_translation(translation);
     window::install_typeface(TYPEFACE);
     let directory = files::state().ok_or_else(|| anyhow!("there is no home directory"))?;
+    let books = files::data().ok_or_else(|| anyhow!("there is no home directory"))?;
+    let store = Store::new(books.join("books"));
     let kept = Kept::new(directory);
     let places = kept
         .places()
@@ -82,7 +85,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         arrangement: Arrangement::of_locale(language),
     };
     let table =
-        Table::open(kept, drives, preferences).context("cannot read how the series were read")?;
+        Table::open(kept, store, drives, preferences).context("cannot read what was kept")?;
     let window = Window::open(table, cli.directories)?;
     info!("the window is open");
     let listener = window

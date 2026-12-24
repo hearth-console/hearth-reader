@@ -1,6 +1,7 @@
 //! What becomes of the reader when a server moves, fails or lies. The servers
 //! here only answer what a test tells them to.
 
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -9,13 +10,17 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
+use hearth_reader::copier::{Copier, Step};
+use hearth_reader::copies::{Copy, Store};
 use hearth_reader::drive::Drives;
-use hearth_reader::marks::Marks;
+use hearth_reader::marks::{Marks, Owed};
 use hearth_reader::notes::Notes;
 use hearth_reader::server::{self, Account};
-use hearth_reader::shelf::{Key, Progress};
+use hearth_reader::shelf::{Cover, Key, Progress};
 use hearth_reader::shelves::Shelves;
 use hearth_reader::state::DRIVES;
+
+use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -44,6 +49,9 @@ fn read(stream: &TcpStream) -> io::Result<Asked> {
     Ok(asked)
 }
 
+/// The status of a server that does not answer.
+const AWAY: u16 = 0;
+
 /// Starts a server that lasts as long as the tests, and tells what it is asked.
 fn serve(
     answer: impl Fn(&str) -> Answer + Send + 'static,
@@ -58,6 +66,9 @@ fn serve(
             let first = request.first().cloned().unwrap_or_default();
             let (status, header, body) = answer(&first);
             let _ = asks.send(request);
+            if status == AWAY {
+                continue;
+            }
             let length = body.len();
             let _ = write!(
                 stream,
@@ -154,17 +165,22 @@ impl Owing {
         let places = Notes::open(state.path().join("places.json"))?;
         let drives = Arc::new(Drives::new(DRIVES, places));
         Ok(Self {
+            shelves: Arc::new(Shelves::new(drives, Store::new(state.path().join("books")))),
             state,
-            shelves: Arc::new(Shelves::new(drives)),
         })
     }
 
     /// Runs the application until it has told all that it can.
     fn run(&self, account: &Account, books: &[&str]) -> TestResult {
-        let shelf = self.shelves.link(account);
+        let shelf = self.shelves.link(account)?;
         let (done, ended) = mpsc::channel();
-        let owed = Notes::open(self.state.path().join("marks.json"))?;
-        let marks = Marks::open(owed, Arc::clone(&self.shelves), Box::new(|| ()), done)?;
+        let owed = Owed::new(Notes::open(self.state.path().join("marks.json"))?);
+        let marks = Marks::open(
+            Arc::new(owed),
+            Arc::clone(&self.shelves),
+            Box::new(|| ()),
+            done,
+        )?;
         for book in books {
             let key = Key {
                 shelf,
@@ -234,5 +250,100 @@ fn a_book_that_the_server_refuses_does_not_hold_the_others() -> TestResult {
     assert!(marked(&asked).iter().any(|book| book == "b"));
     owing.run(&reader, &[])?;
     assert_eq!(marked(&asked), ["a"]);
+    Ok(())
+}
+
+/// The only series of a Komga, of two books of three pages.
+fn blake(first: &str) -> Answer {
+    let book = |number: u8| {
+        json!({
+            "id": format!("book-{number}"),
+            "seriesId": "blake",
+            "seriesTitle": "Blake",
+            "media": { "status": "READY", "mediaProfile": "DIVINA", "pagesCount": 3 },
+            "metadata": { "title": format!("Blake T{number}"), "number": number.to_string() },
+            "readProgress": null,
+        })
+    };
+    let path = first.split(' ').nth(1).unwrap_or_default();
+    let path = path.split('?').next().unwrap_or_default();
+    let body = match path {
+        "/api/v1/series/blake" => json!({
+            "id": "blake",
+            "booksCount": 2,
+            "booksReadCount": 0,
+            "metadata": { "title": "Blake", "summary": "", "readingDirection": "" },
+            "booksMetadata": { "authors": [], "summary": "" },
+        }),
+        "/api/v1/books/list" => json!({ "content": [book(1), book(2)], "last": true }),
+        path if path.ends_with("/pages") => {
+            let page = json!({ "width": 100, "height": 150 });
+            json!([page, page, page])
+        }
+        path if path.contains("/pages/") || path.ends_with("/thumbnail") => {
+            return plain(200, path);
+        }
+        _ => return komga(first),
+    };
+    plain(200, &body.to_string())
+}
+
+#[test]
+fn a_copied_book_is_read_without_its_server() -> TestResult {
+    let is_away = Arc::new(AtomicBool::new(false));
+    // Until then, the server goes away in the middle of a book.
+    let is_steady = Arc::new(AtomicBool::new(false));
+    let (away, steady) = (Arc::clone(&is_away), Arc::clone(&is_steady));
+    let (server, asked) = serve(move |first| {
+        let is_cut = first.contains("/book-1/pages/2") && !steady.load(Ordering::Relaxed);
+        if is_cut || away.load(Ordering::Relaxed) {
+            plain(AWAY, "")
+        } else {
+            blake(first)
+        }
+    })?;
+    let owing = Owing::new()?;
+    let shelves = &owing.shelves;
+    let id = shelves.link(&sign_in(server)?)?;
+    let (shelf, copies) = (shelves.of(id)?, shelves.copies(id).ok_or("no copies")?);
+    let details = shelf.details("blake")?;
+    let book = details.books[0].key.clone();
+    copies.want(&details, std::slice::from_ref(&book))?;
+    assert_eq!(copies.states()[&book], Copy::Waiting);
+
+    let (tells, told) = mpsc::channel();
+    let copier = Copier::start(
+        Arc::clone(shelves),
+        Box::new(move |_, step| step == Step::UnderWay || tells.send(()).is_ok()),
+    )?;
+    let within = Duration::from_secs(10);
+    let is_cut = |asked: Asked| asked[0].contains("/book-1/pages/2");
+    while !is_cut(asked.recv_timeout(within)?) {}
+    is_steady.store(true, Ordering::Relaxed);
+    copier.wake();
+    told.recv_timeout(within)?;
+    assert_eq!(copies.states()[&book], Copy::Whole);
+    // What was there already was not asked for again.
+    let again = asked.try_iter().any(|asked| asked[0].contains("/pages/1 "));
+    assert!(!again);
+
+    is_away.store(true, Ordering::Relaxed);
+    copies.mark(&book.id, PLACE)?;
+    let here = shelf.details("blake")?;
+    assert_eq!(here.books.len(), 1);
+    assert_eq!(here.books[0].progress, PLACE);
+    assert_eq!(shelf.pages(&book.id)?.sizes.len(), 3);
+    assert_eq!(shelf.page(&book.id, 1)?, b"/api/v1/books/book-1/pages/2");
+    let cover = shelf.cover(&Cover::Series("blake".to_owned()))?;
+    assert_eq!(cover, b"/api/v1/series/blake/thumbnail");
+    assert_eq!(shelf.search("bla")?.len(), 1);
+    assert!(shelf.page("book-2", 0).is_err());
+
+    copies.drop_books("blake", &[book])?;
+    assert!(shelf.details("blake").is_err());
+    let own = fs::read_dir(owing.state.path().join("books"))?.next();
+    let left = fs::read_dir(own.ok_or("no copies")??.path())?;
+    let left: io::Result<Vec<_>> = left.map(|entry| Ok(entry?.file_name())).collect();
+    assert_eq!(left?, ["series.json"]);
     Ok(())
 }

@@ -71,6 +71,14 @@
     </message>
 </context>
 <context>
+    <name>CoverCard</name>
+    <message>
+        <source>%1 %</source>
+        <extracomment>How much of a book is copied to this device.</extracomment>
+        <translation>%1 %</translation>
+    </message>
+</context>
+<context>
     <name>GridPage</name>
     <message>
         <source>“%1”</source>
@@ -123,6 +131,11 @@
     <message>
         <source>Open</source>
         <translation>Ouvrir</translation>
+    </message>
+    <message>
+        <source>On this device</source>
+        <extracomment>Comics of a server that can be read without it.</extracomment>
+        <translation>Sur cet appareil</translation>
     </message>
 </context>
 <context>
@@ -217,10 +230,6 @@
         <translation>Se déconnecter de votre serveur&#xa0;?</translation>
     </message>
     <message>
-        <source>Your comics stay there, and your place in each of them too.</source>
-        <translation>Vos BD y restent, et la page où vous en êtes aussi.</translation>
-    </message>
-    <message>
         <source>Cancel</source>
         <translation>Annuler</translation>
     </message>
@@ -255,6 +264,26 @@
     <message>
         <source>Try again in a moment.</source>
         <translation>Réessayez dans un instant.</translation>
+    </message>
+    <message>
+        <source>Your comics stay there, and your place in each of them too. Those kept on this device are removed from it.</source>
+        <translation>Vos BD y restent, et la page où vous en êtes aussi. Celles gardées sur cet appareil en sont retirées.</translation>
+    </message>
+    <message>
+        <source>Mark as unread</source>
+        <translation>Marquer comme non lu</translation>
+    </message>
+    <message>
+        <source>Mark as read</source>
+        <translation>Marquer comme lu</translation>
+    </message>
+    <message>
+        <source>Remove from this device</source>
+        <translation>Retirer de l’appareil</translation>
+    </message>
+    <message>
+        <source>Keep on this device</source>
+        <translation>Garder sur l’appareil</translation>
     </message>
 </context>
 <context>
@@ -381,6 +410,24 @@
     <message>
         <source>Read</source>
         <translation>Lire</translation>
+    </message>
+    <message>
+        <source>Remove from this device</source>
+        <extracomment>Whether the comics can be read without their server.</extracomment>
+        <translation>Retirer de l’appareil</translation>
+    </message>
+    <message>
+        <source>Keep on this device</source>
+        <translation>Garder sur l’appareil</translation>
+    </message>
+    <message>
+        <source>Options</source>
+        <extracomment>What can be done with a book.</extracomment>
+        <translation>Options</translation>
+    </message>
+    <message>
+        <source>Choose</source>
+        <translation>Choisir</translation>
     </message>
 </context>
 <context>

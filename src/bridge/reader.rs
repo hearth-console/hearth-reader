@@ -75,6 +75,8 @@ pub mod ffi {
         NothingOver,
         Quitting,
         SigningOut,
+        /// What can be done with a book.
+        OfBook,
         Damaged,
         Unreachable,
         Failed,
@@ -338,6 +340,7 @@ impl Reader {
             None => ffi::Over::NothingOver,
             Some(Dialog::Quit) => ffi::Over::Quitting,
             Some(Dialog::SignOut) => ffi::Over::SigningOut,
+            Some(Dialog::Book { .. }) => ffi::Over::OfBook,
             Some(Dialog::Unreadable(Unreadable::Damaged)) => ffi::Over::Damaged,
             Some(Dialog::Unreadable(Unreadable::Unreachable)) => ffi::Over::Unreachable,
             Some(Dialog::Unreadable(Unreadable::Failed)) => ffi::Over::Failed,

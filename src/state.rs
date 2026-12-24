@@ -4,10 +4,13 @@
 mod home;
 mod typing;
 
+use std::collections::HashMap;
+
 use hearth_controller::buttons::{Button, Repeat};
 use hearth_design::navigation::Direction;
 use hearth_design::text_entry::Arrangement;
 
+use crate::copies::{Copied, Copy};
 use crate::reading::{Beside, Control, Habit, Reading, Wish};
 use crate::server::{self, Account, Found, Password};
 use crate::shelf::{self, Book, Details, Library, Pages, Part, Progress, Series, ShelfId, Size};
@@ -67,6 +70,10 @@ pub enum Order {
     /// Read from the server of this account from now on.
     Link(Account),
     SignOut,
+    /// Keep these books of a series on this device.
+    Copy(Details, Vec<shelf::Key>),
+    /// Remove these books of a series from it.
+    Uncopy(shelf::Key, Vec<shelf::Key>),
     /// Keep what the reader chose for this series.
     Habit(shelf::Key, Habit),
     Keep(Preferences),
@@ -92,6 +99,10 @@ pub enum News {
     Found(Request, server::Result<Found>),
     SignedIn(Request, server::Result<Account>),
     Linked(ShelfId, Account),
+    /// What is kept on this device of the books of a server.
+    Copies(ShelfId, Copied),
+    /// How far the books are copied that are to be.
+    Copying(ShelfId, HashMap<shelf::Key, Copy>),
     /// The size of a page of the book that is read.
     Size(shelf::Key, usize, Size),
 }
@@ -145,8 +156,18 @@ pub struct SeriesPage {
     request: Request,
     pub details: Option<Details>,
     pub trouble: Option<Notice>,
-    /// The book that has the focus, or else the button.
+    /// The book that has the focus, or else a button.
     pub focus: Option<usize>,
+    /// Which of the buttons: that which reads, or that which keeps the books on
+    /// this device.
+    pub button: usize,
+}
+
+impl SeriesPage {
+    /// Whether its books come from a server, and can be kept on this device.
+    pub fn has_copies(&self) -> bool {
+        self.series.key.shelf != DRIVES && self.details.is_some()
+    }
 }
 
 /// A question that a dialog asks. Its first button changes nothing.
@@ -154,6 +175,11 @@ pub struct SeriesPage {
 pub enum Dialog {
     Quit,
     SignOut,
+    /// What can be done with the book that has the focus, which may be kept on
+    /// this device if it is `on_server`.
+    Book {
+        on_server: bool,
+    },
     /// The book cannot be opened, which is all there is to say.
     Unreadable(Unreadable),
 }
@@ -166,9 +192,19 @@ pub enum Unreadable {
 }
 
 impl Dialog {
+    /// What leads from a button to the one before, and to the one after: they are
+    /// one under the other when they are choices, and not an answer.
+    fn ways(self) -> (Button, Button) {
+        match self {
+            Self::Book { .. } => (Button::Up, Button::Down),
+            _ => (Button::Left, Button::Right),
+        }
+    }
+
     fn buttons(self) -> usize {
         match self {
             Self::Quit | Self::SignOut => 2,
+            Self::Book { on_server } => 2 + usize::from(on_server),
             Self::Unreadable(_) => 1,
         }
     }
@@ -322,6 +358,10 @@ impl State {
 
     // What arrives.
 
+    fn is_server(&self, shelf: ShelfId) -> bool {
+        self.server.as_ref().is_some_and(|(id, _)| *id == shelf)
+    }
+
     fn load_home(&mut self) {
         for shelf in self.shelves() {
             self.load_row(shelf);
@@ -377,6 +417,17 @@ impl State {
             News::Found(request, found) => self.learn_found(request, found),
             News::SignedIn(request, account) => self.learn_account(request, account),
             News::Linked(shelf, account) => self.link(shelf, account),
+            News::Copies(shelf, copied) => {
+                if self.is_server(shelf) {
+                    self.home.copied = copied;
+                    self.home.arrange(&self.shelves());
+                }
+            }
+            News::Copying(shelf, states) => {
+                if self.is_server(shelf) {
+                    self.home.copied.states = states;
+                }
+            }
             News::Size(book, page, size) => {
                 if let Some(reading) = &mut self.reading
                     && reading.book.key == book
@@ -519,6 +570,7 @@ impl State {
             self.home.awaited.remove(&shelf);
         }
         self.home.trouble = None;
+        self.home.copied = Copied::default();
     }
 
     // What the reader does.
@@ -638,6 +690,9 @@ impl State {
                         return;
                     }
                     page.focus = (row > 0).then_some(column);
+                    if row == 0 {
+                        page.button = column;
+                    }
                     self.press(Button::Confirm);
                 }
             }
@@ -671,13 +726,13 @@ impl State {
         }
     }
 
-    /// A finger was left on a book: it is read, or not any more.
+    /// A finger was left on a book: what can be done with it is shown.
     pub fn choose_long(&mut self, column: usize) {
         if self.page() == Page::Series && self.dialog.is_none() && self.opening.is_none() {
             if let Some(page) = &mut self.series {
                 page.focus = Some(column);
             }
-            self.press(Button::Action);
+            self.press(Button::Menu);
         }
     }
 
@@ -725,6 +780,7 @@ impl State {
         // On what comes next, whatever was opened.
         if let Some(page) = &mut self.series {
             page.focus = None;
+            page.button = 0;
         }
         if self.page() == Page::Home {
             self.home.row = self.home.rows.first().map(|_| 0);
@@ -752,6 +808,7 @@ impl State {
             details: None,
             trouble: None,
             focus: None,
+            button: 0,
         });
         self.load_details();
         self.edition = self.edition.wrapping_add(1);
@@ -839,6 +896,10 @@ impl State {
                 let series = series[column].clone();
                 self.open_series(series);
             }
+            Row::Copies(series) => {
+                let series = series[column].clone();
+                self.open_series(series);
+            }
             Row::Latest(library, part) => match part.series.get(column) {
                 Some(series) => {
                     let series = series.clone();
@@ -916,7 +977,16 @@ impl State {
             return;
         };
         let count = details.books.len();
+        let has_copies = page.has_copies();
         match (button, page.focus) {
+            (Button::Confirm, None) if page.button == 1 => self.toggle_copies(),
+            (Button::Right, None) if page.button == 0 && has_copies => page.button = 1,
+            (Button::Left, None) if page.button == 1 => page.button = 0,
+            (Button::Menu, Some(focus)) if focus < count => {
+                self.ask(Dialog::Book {
+                    on_server: has_copies,
+                });
+            }
             (Button::Confirm, focus) => {
                 let index = focus.or_else(|| details.next());
                 if let Some(book) = index.and_then(|index| details.books.get(index)) {
@@ -932,6 +1002,80 @@ impl State {
                 None => self.nudge(button),
             },
             _ => self.nudge(button),
+        }
+    }
+
+    /// How far a book is copied to this device, if it is to be.
+    pub fn copy(&self, book: &shelf::Key) -> Option<Copy> {
+        self.home.copied.states.get(book).copied()
+    }
+
+    /// The books of the series that is open which are to be copied yet: those that
+    /// are left to read, or all of them once there is none.
+    fn to_copy(&self) -> Vec<shelf::Key> {
+        let details = self.series.as_ref().and_then(|page| page.details.as_ref());
+        let books = details.map_or(&[][..], |details| &details.books);
+        let is_all_read = books.iter().all(|book| book.progress.finished);
+        let wanted = books
+            .iter()
+            .filter(|book| is_all_read || !book.progress.finished);
+        let left = wanted.filter(|book| self.is_to_copy(&book.key));
+        left.map(|book| book.key.clone()).collect()
+    }
+
+    fn is_to_copy(&self, book: &shelf::Key) -> bool {
+        matches!(self.copy(book), None | Some(Copy::Failed))
+    }
+
+    /// Whether the books that are left to read are on this device, or will be.
+    pub fn is_series_copied(&self) -> bool {
+        self.to_copy().is_empty()
+    }
+
+    /// Keeps the series on this device, or removes it.
+    fn toggle_copies(&mut self) {
+        let left = self.to_copy();
+        if left.is_empty() {
+            let details = self.series.as_ref().and_then(|page| page.details.as_ref());
+            let books = details.into_iter().flat_map(|details| &details.books);
+            let books = books.map(|book| book.key.clone()).collect();
+            self.uncopy(books);
+        } else {
+            self.copy_books(left);
+        }
+    }
+
+    fn toggle_copy(&mut self, index: usize) {
+        let details = self.series.as_ref().and_then(|page| page.details.as_ref());
+        let Some(book) = details.and_then(|details| details.books.get(index)) else {
+            return;
+        };
+        let key = book.key.clone();
+        if self.is_to_copy(&key) {
+            self.copy_books(vec![key]);
+        } else {
+            self.uncopy(vec![key]);
+        }
+    }
+
+    fn copy_books(&mut self, books: Vec<shelf::Key>) {
+        let details = self.series.as_ref().and_then(|page| page.details.clone());
+        if let Some(details) = details {
+            let states = &mut self.home.copied.states;
+            states.extend(books.iter().map(|book| (book.clone(), Copy::Waiting)));
+            self.orders.push(Order::Copy(details, books));
+            self.edition = self.edition.wrapping_add(1);
+        }
+    }
+
+    fn uncopy(&mut self, books: Vec<shelf::Key>) {
+        if let Some(page) = &self.series {
+            for book in &books {
+                self.home.copied.states.remove(book);
+            }
+            let series = page.series.key.clone();
+            self.orders.push(Order::Uncopy(series, books));
+            self.edition = self.edition.wrapping_add(1);
         }
     }
 
@@ -980,9 +1124,10 @@ impl State {
     }
 
     fn press_dialog(&mut self, dialog: Dialog, focus: usize, button: Button) {
+        let (before, after) = dialog.ways();
         match button {
-            Button::Left if focus > 0 => self.dialog = Some((dialog, focus - 1)),
-            Button::Right if focus + 1 < dialog.buttons() => {
+            _ if button == before && focus > 0 => self.dialog = Some((dialog, focus - 1)),
+            _ if button == after && focus + 1 < dialog.buttons() => {
                 self.dialog = Some((dialog, focus + 1));
             }
             Button::Back => self.dialog = None,
@@ -995,6 +1140,14 @@ impl State {
                         self.home.arrange(&self.shelves());
                         self.edition = self.edition.wrapping_add(1);
                         self.orders.push(Order::SignOut);
+                    }
+                    Dialog::Book { .. } => {
+                        let book = self.series.as_ref().and_then(|page| page.focus);
+                        match (book, focus) {
+                            (Some(book), 1) => self.toggle_read(book),
+                            (Some(book), 2) => self.toggle_copy(book),
+                            _ => {}
+                        }
                     }
                     _ => {}
                 }

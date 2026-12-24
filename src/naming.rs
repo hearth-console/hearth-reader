@@ -16,7 +16,7 @@ pub enum Kind {
     Chapter,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Name {
     pub kind: Kind,
     /// As it is read: "3", or "12.5".

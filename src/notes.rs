@@ -49,6 +49,10 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Notes<T> {
         self.notes.get(name).cloned()
     }
 
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.notes.values()
+    }
+
     pub fn all(&self) -> BTreeMap<String, T> {
         self.notes.clone()
     }

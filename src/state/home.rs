@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::{HomeRows, Request};
+use super::{DRIVES, HomeRows, Request};
+use crate::copies::Copied;
 use crate::server;
 use crate::shelf::{self, Book, Key, Library, Part, Series, ShelfId};
 
@@ -23,6 +24,8 @@ pub enum Row {
     Started(Vec<Book>),
     /// A line of the series of the drives, and which of them it starts with.
     Drives(usize, Vec<Series>),
+    /// The series of the server that have books on this device.
+    Copies(Vec<Series>),
     /// The last series of a library.
     Latest(Library, Part),
     /// Something for the reader to do, in place of what is not there.
@@ -33,7 +36,7 @@ impl Row {
     pub fn len(&self) -> usize {
         match self {
             Self::Started(books) => books.len(),
-            Self::Drives(_, series) => series.len(),
+            Self::Drives(_, series) | Self::Copies(series) => series.len(),
             // When there are more, the last card opens them all.
             Self::Latest(_, part) => part.series.len() + usize::from(part.more),
             Self::Notice(_) => 1,
@@ -74,6 +77,8 @@ pub struct Home {
     /// What each shelf brought.
     pub(super) brought: HashMap<ShelfId, HomeRows>,
     pub(super) trouble: Option<Notice>,
+    /// What is on this device of the books of the server.
+    pub(super) copied: Copied,
     /// The shelves that have not answered yet, and what they were asked last.
     pub(super) awaited: HashMap<ShelfId, Request>,
     /// How many series of the drives are side by side.
@@ -91,6 +96,7 @@ impl Default for Home {
         Self {
             brought: HashMap::new(),
             trouble: None,
+            copied: Copied::default(),
             awaited: HashMap::new(),
             across: 1,
             rows: Vec::new(),
@@ -107,14 +113,21 @@ impl Home {
         let of = |shelf: &ShelfId| self.brought.get(shelf);
         let mut started: Vec<Book> = shelves
             .iter()
-            .filter_map(of)
-            .flat_map(|rows| rows.started.clone())
+            .flat_map(|shelf| match of(shelf) {
+                Some(rows) if self.trouble.is_none() || *shelf == DRIVES => rows.started.clone(),
+                // The server does not say: only what is here can be read.
+                _ if *shelf != DRIVES => self.copied.started.clone(),
+                _ => Vec::new(),
+            })
             .collect();
         // Those that were never opened stay after the others, in their order.
         started.sort_by_key(|book| std::cmp::Reverse(book.progress.at));
         let mut rows = vec![Row::Started(started)];
         // What was just plugged in comes first.
         for shelf in shelves.iter().rev() {
+            if *shelf != DRIVES {
+                rows.push(Row::Copies(self.copied.series.clone()));
+            }
             for (library, part) in of(shelf).into_iter().flat_map(|rows| rows.latest.clone()) {
                 match library {
                     Some(library) if !part.series.is_empty() => {

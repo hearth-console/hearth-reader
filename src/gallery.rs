@@ -303,6 +303,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::copies::Store;
     use crate::drive::Drives;
     use crate::notes::Notes;
     use crate::shelf::Shelf;
@@ -334,7 +335,10 @@ mod tests {
         let book = drives.details(&series[0].key.id)?.books[0].key.clone();
         let (learns, learnt) = mpsc::channel();
         let gallery = Gallery::open(
-            Arc::new(Shelves::new(Arc::new(drives))),
+            Arc::new(Shelves::new(
+                Arc::new(drives),
+                Store::new(state.path().join("books")),
+            )),
             Box::new(move |_, page, _| {
                 let _ = learns.send(page);
             }),

@@ -13,10 +13,19 @@ const DIRECTORY: &str = "hearth-reader";
 
 /// Where what must last is kept. `None` without a home.
 pub fn state() -> Option<PathBuf> {
-    env::var_os("XDG_STATE_HOME")
+    directory("XDG_STATE_HOME", ".local/state")
+}
+
+/// Where the books are kept that are read without their server.
+pub fn data() -> Option<PathBuf> {
+    directory("XDG_DATA_HOME", ".local/share")
+}
+
+fn directory(variable: &str, at_home: &str) -> Option<PathBuf> {
+    env::var_os(variable)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| env::home_dir().map(|home| home.join(".local/state")))
+        .or_else(|| env::home_dir().map(|home| home.join(at_home)))
         .map(|directory| directory.join(DIRECTORY))
 }
 
@@ -29,13 +38,18 @@ pub fn read<T: DeserializeOwned>(file: &Path) -> io::Result<Option<T>> {
     }
 }
 
+/// Keeps something for [`read`] to find.
+pub fn keep(file: &Path, content: &impl Serialize) -> io::Result<()> {
+    write(file, &serde_json::to_vec(content)?)
+}
+
 /// Replaces a file at once, so that it is never half written. Only its owner
 /// reads it.
-pub fn keep(file: &Path, content: &impl Serialize) -> io::Result<()> {
+pub fn write(file: &Path, content: &[u8]) -> io::Result<()> {
     let directory = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(directory)?;
     let mut new = NamedTempFile::new_in(directory)?;
-    new.write_all(&serde_json::to_vec(content)?)?;
+    new.write_all(content)?;
     new.as_file().sync_all()?;
     new.persist(file)?;
     Ok(())

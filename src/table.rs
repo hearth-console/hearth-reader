@@ -12,6 +12,7 @@ use hearth_design::navigation::Direction;
 use hearth_design::text_entry::{Button as Key, Input};
 use tracing::warn;
 
+use crate::copies::Store;
 use crate::drive::Drives;
 use crate::gallery::Gallery;
 use crate::notes::Notes;
@@ -58,8 +59,13 @@ pub struct Table {
 
 impl Table {
     /// The preferences are those of a reader who chose nothing yet.
-    pub fn open(kept: Kept, drives: Arc<Drives>, preferences: Preferences) -> io::Result<Self> {
-        let shelves = Arc::new(Shelves::new(Arc::clone(&drives)));
+    pub fn open(
+        kept: Kept,
+        store: Store,
+        drives: Arc<Drives>,
+        preferences: Preferences,
+    ) -> io::Result<Self> {
+        let shelves = Arc::new(Shelves::new(Arc::clone(&drives), store));
         let account = kept.account().unwrap_or_else(|error| {
             warn!(%error, "the server has to be linked again");
             None
@@ -72,7 +78,9 @@ impl Table {
             })
             .unwrap_or(preferences);
         let habits = kept.habits()?;
-        let server = account.map(|account| (shelves.link(&account), account));
+        let server = account
+            .map(|account| Ok::<_, io::Error>((shelves.link(&account)?, account)))
+            .transpose()?;
         Ok(Self {
             state: State::new(server, preferences),
             hand: Hand::default(),

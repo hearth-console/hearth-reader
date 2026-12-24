@@ -115,27 +115,44 @@ Item {
                     height: root.metrics.space2
                 }
 
-                PillButton {
-                    visible: root.view.next !== undefined
-                    metrics: root.metrics
-                    focused: root.focused && root.atTop
-                    text: {
-                        const next = root.view.next;
-                        if (!next)
-                            return "";
-                        const name = Words.shortly(next.name);
-                        if (next.started)
-                            //: %1 is a book that the reader has started: "Volume 3".
-                            return qsTr("Continue: %1").arg(name);
-                        if (next.finished)
+                Flow {
+                    width: parent.width
+                    spacing: root.metrics.space3
+
+                    PillButton {
+                        visible: root.view.next !== undefined
+                        metrics: root.metrics
+                        focused: root.focused && root.atTop && root.view.button === 0
+                        text: {
+                            const next = root.view.next;
+                            if (!next)
+                                return "";
+                            const name = Words.shortly(next.name);
+                            if (next.started)
+                                //: %1 is a book that the reader has started: "Volume 3".
+                                return qsTr("Continue: %1").arg(name);
+                            if (next.finished)
+                                //: %1 is a book: "Volume 3".
+                                return qsTr("Read again: %1").arg(name);
                             //: %1 is a book: "Volume 3".
-                            return qsTr("Read again: %1").arg(name);
-                        //: %1 is a book: "Volume 3".
-                        return qsTr("Read: %1").arg(name);
+                            return qsTr("Read: %1").arg(name);
+                        }
+
+                        Tap {
+                            onTapped: root.reader.choose(0, 0)
+                        }
                     }
 
-                    Tap {
-                        onTapped: root.reader.choose(0, 0)
+                    PillButton {
+                        visible: root.view.hasCopies === true && root.view.count > 0
+                        metrics: root.metrics
+                        focused: root.focused && root.atTop && root.view.button === 1
+                        //: Whether the comics can be read without their server.
+                        text: root.view.copied ? qsTr("Remove from this device") : qsTr("Keep on this device")
+
+                        Tap {
+                            onTapped: root.reader.choose(0, 1)
+                        }
                     }
                 }
 
@@ -187,15 +204,21 @@ Item {
                     label: qsTr("Back")
                 }
             ];
-            if (!root.atTop)
+            if (!root.atTop) {
+                hints.push({
+                    button: HintBar.Menu,
+                    //: What can be done with a book.
+                    label: qsTr("Options")
+                });
                 hints.push({
                     button: HintBar.Action,
                     label: root.focusIsRead ? qsTr("Mark as unread") : qsTr("Mark as read")
                 });
+            }
             if (root.view.count > 0)
                 hints.push({
                     button: HintBar.Accept,
-                    label: qsTr("Read")
+                    label: root.atTop && root.view.button === 1 ? qsTr("Choose") : qsTr("Read")
                 });
             return hints;
         }

@@ -62,6 +62,27 @@ Item {
         }
 
         Badge {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.margins: root.metrics.space3
+            visible: root.card.copy !== undefined
+            metrics: root.metrics
+            opacity: root.card.copy === "waiting" ? 0.6 : 1
+            //: How much of a book is copied to this device.
+            text: root.card.copy === "part" ? qsTr("%1 %").arg(Math.floor(100 * root.card.copied)) : ""
+            icon: {
+                switch (root.card.copy) {
+                case "part":
+                    return "";
+                case "failed":
+                    return "warning-circle";
+                default:
+                    return "download-simple";
+                }
+            }
+        }
+
+        Badge {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: root.metrics.space3

@@ -26,6 +26,9 @@ Item {
         case "drives":
             //: Comics of a drive plugged into the console.
             return row.isFirst ? qsTr("On the USB drive") : "";
+        case "copies":
+            //: Comics of a server that can be read without it.
+            return qsTr("On this device");
         case "library":
             return row.name;
         default:
@@ -50,14 +53,6 @@ Item {
         y: root.metrics.marginTop
         spacing: root.metrics.space3
 
-        component Button: IconPill {
-            required property int place
-
-            metrics: root.metrics
-            focused: root.focused && root.view.row < 0 && root.view.top === place
-            onChosen: root.reader.choose(0, place)
-        }
-
         Button {
             place: 0
             icon: "magnifying-glass"
@@ -76,6 +71,14 @@ Item {
             //: Closes the application.
             text: qsTr("Quit")
         }
+    }
+
+    component Button: IconPill {
+        required property int place
+
+        metrics: root.metrics
+        focused: root.focused && root.view.row < 0 && root.view.top === place
+        onChosen: root.reader.choose(0, place)
     }
 
     Waiting {

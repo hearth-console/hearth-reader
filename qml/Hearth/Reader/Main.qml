@@ -117,13 +117,6 @@ Item {
             metrics: root.metrics
         }
 
-        component Page: ReaderPage {
-            required property int page
-
-            anchors.fill: parent
-            shown: root.reader.page === page
-        }
-
         Page {
             page: Reading.Home
             sourceComponent: HomeView {
@@ -179,6 +172,13 @@ Item {
         }
     }
 
+    component Page: ReaderPage {
+        required property int page
+
+        anchors.fill: parent
+        shown: root.reader.page === page
+    }
+
     // A book that takes a while to open.
     Rectangle {
         anchors.fill: parent
@@ -212,8 +212,23 @@ Item {
     Question {
         about: Reading.SigningOut
         title: qsTr("Sign out of your server?")
-        details: qsTr("Your comics stay there, and your place in each of them too.")
+        details: qsTr("Your comics stay there, and your place in each of them too. Those kept on this device are removed from it.")
         answers: [qsTr("Cancel"), qsTr("Sign out")]
+    }
+
+    Question {
+        readonly property var book: root.reader.edition, root.reader.bookAt(root.reader.series.focus)
+
+        about: Reading.OfBook
+        stacked: true
+        title: Words.shortly(book.name)
+        details: ""
+        answers: {
+            const mark = book.finished ? qsTr("Mark as unread") : qsTr("Mark as read");
+            const kept = book.copy !== undefined && book.copy !== "failed";
+            const keep = kept ? qsTr("Remove from this device") : qsTr("Keep on this device");
+            return root.reader.series.hasCopies ? [qsTr("Close"), mark, keep] : [qsTr("Close"), mark];
+        }
     }
 
     Question {

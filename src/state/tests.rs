@@ -242,7 +242,12 @@ fn a_mark_shows_before_the_server_answers() {
     let mut state = reading();
     close(&mut state);
     state.take_orders();
-    state.choose_long(1);
+    // Held by a finger, and then the second button of what is asked.
+    let mark = |state: &mut State| {
+        state.choose_long(1);
+        state.choose(0, 1);
+    };
+    mark(&mut state);
     let books = |state: &State| {
         let details = state.series().and_then(|page| page.details.clone());
         details.map(|it| it.books).unwrap_or_default()
@@ -252,7 +257,7 @@ fn a_mark_shows_before_the_server_answers() {
         &state.take_orders()[..],
         [Order::Mark(key, Progress { page: 3, finished: true, .. }), Order::Settle] if *key == book(2).key
     ));
-    state.choose_long(1);
+    mark(&mut state);
     assert_eq!(books(&state)[1].progress, Progress::default());
 }
 
@@ -282,6 +287,78 @@ fn the_focus_stays_on_its_series_when_others_come() {
     };
     bring(&mut state, DRIVES, Ok(rows));
     assert_eq!(state.home.columns, [2]);
+}
+
+#[test]
+fn a_series_of_a_server_is_kept_on_this_device() -> TestResult {
+    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
+    let latest = row(
+        Some(library("Comics")),
+        vec![series(SERVER, "Asterix")],
+        false,
+    );
+    let rows = HomeRows {
+        started: Vec::new(),
+        latest: vec![latest],
+    };
+    bring(&mut state, SERVER, Ok(rows));
+    press(&mut state, &[Button::Confirm]);
+    let volume = |number: usize, finished| Book {
+        key: id(SERVER, &format!("Asterix {number}")),
+        series: id(SERVER, "Asterix"),
+        progress: Progress {
+            finished,
+            ..Progress::default()
+        },
+        ..book(number)
+    };
+    let details = Details {
+        series: series(SERVER, "Asterix"),
+        authors: Vec::new(),
+        summary: String::new(),
+        flow: None,
+        books: vec![volume(1, true), volume(2, false), volume(3, false)],
+    };
+    describe(&mut state, Ok(details.clone()));
+    state.take_orders();
+
+    // Those that are left to read.
+    let keys = |numbers: &[usize]| -> Vec<Id> {
+        let keys = numbers.iter();
+        keys.map(|number| id(SERVER, &format!("Asterix {number}")))
+            .collect()
+    };
+    press(&mut state, &[Button::Right, Button::Confirm]);
+    let copy = Order::Copy(details, keys(&[2, 3]));
+    assert_eq!(state.take_orders(), [copy]);
+    assert_eq!(state.copy(&keys(&[2])[0]), Some(Copy::Waiting));
+    assert!(state.is_series_copied());
+
+    // One of them is not, after all.
+    state.choose_long(1);
+    state.choose(0, 2);
+    let uncopy = Order::Uncopy(id(SERVER, "Asterix"), keys(&[2]));
+    assert_eq!(state.take_orders(), [uncopy]);
+    assert!(!state.is_series_copied());
+    Ok(())
+}
+
+#[test]
+fn what_is_on_this_device_is_there_when_the_server_is_not() -> TestResult {
+    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
+    let copied = Copied {
+        series: vec![series(SERVER, "Blake")],
+        started: vec![book(1)],
+        ..Copied::default()
+    };
+    state.learn(News::Copies(SERVER, copied.clone()));
+    let mut rows = vec![Row::Started(copied.started), Row::Copies(copied.series)];
+    assert_eq!(state.home.rows, rows);
+    let gone = server::Error::Unreachable(ureq::Error::ConnectionFailed);
+    bring(&mut state, SERVER, Err(shelf::Error::Server(gone)));
+    rows.push(Row::Notice(Notice::Unreachable));
+    assert_eq!(state.home.rows, rows);
+    Ok(())
 }
 
 #[test]

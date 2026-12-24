@@ -7,15 +7,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use tracing::warn;
+use tracing::{error, warn};
 
+use crate::copier::{Copier, Step};
+use crate::copies::Copies;
 use crate::drive::Place;
 use crate::files;
-use crate::marks::Marks;
+use crate::marks::{Marks, Owed};
 use crate::notes::Notes;
 use crate::reading::Habit;
 use crate::server::{self, Account};
-use crate::shelf::{self, Progress, ShelfId};
+use crate::shelf::{self, Book, Progress, ShelfId};
 use crate::shelves::Shelves;
 use crate::state::{DRIVES, HomeRows, News, Order, Preferences};
 
@@ -79,6 +81,8 @@ struct Desk {
     shelves: Arc<Shelves>,
     kept: Kept,
     habits: Mutex<Notes<Habit>>,
+    owed: Arc<Owed>,
+    copier: Copier,
     tell: Tell,
 }
 
@@ -91,15 +95,28 @@ impl Workers {
     ) -> io::Result<Self> {
         let (writes, written) = mpsc::channel();
         let heard = Arc::clone(&tell);
+        let owed = Arc::new(Owed::new(kept.marks()?));
         let marks = Marks::open(
-            kept.marks()?,
+            Arc::clone(&owed),
             Arc::clone(&shelves),
             Box::new(move || {
                 heard(News::Settled);
             }),
             writes,
         )?;
+        let hears = Arc::clone(&tell);
+        let copier = Copier::start(
+            Arc::clone(&shelves),
+            Box::new(move |copies, step| {
+                hears(match step {
+                    Step::UnderWay => News::Copying(copies.shelf(), copies.states()),
+                    Step::Book => News::Copies(copies.shelf(), copies.copied()),
+                })
+            }),
+        )?;
         let desk = Arc::new(Desk {
+            owed,
+            copier,
             shelves,
             kept,
             habits: Mutex::new(habits),
@@ -132,9 +149,12 @@ impl Workers {
 
     pub fn send(&self, order: Order) {
         let to = match order {
-            Order::Mark(..) | Order::Settle | Order::Habit(..) | Order::Keep(_) => {
-                self.writer.as_ref()
-            }
+            Order::Mark(..)
+            | Order::Settle
+            | Order::Habit(..)
+            | Order::Keep(_)
+            | Order::Copy(..)
+            | Order::Uncopy(..) => self.writer.as_ref(),
             _ => Some(&self.slow),
         };
         if let Some(to) = to {
@@ -166,7 +186,11 @@ impl Desk {
     fn perform(&self, order: Order) -> Option<News> {
         let shelf = |id: ShelfId| self.shelves.of(id);
         Some(match order {
-            Order::Home(request, id) => News::Home(request, id, self.home(id)),
+            Order::Home(request, id) => {
+                // Here before the server answers, if it does.
+                self.tell_copies(id);
+                News::Home(request, id, self.home(id))
+            }
             Order::Part {
                 shelf: id,
                 library,
@@ -186,6 +210,10 @@ impl Desk {
             }
             Order::Details(request, key) => {
                 let details = shelf(key.shelf).and_then(|it| it.details(&key.id));
+                let details = details.map(|mut details| {
+                    self.recall(&mut details.books);
+                    details
+                });
                 News::Details(request, details)
             }
             Order::Pages { book, series } => {
@@ -203,20 +231,73 @@ impl Desk {
             } => News::SignedIn(request, server::sign_in(&found, &name, &password.0)),
             Order::Link(account) => {
                 self.keep(ACCOUNT, &Some(&account));
-                News::Linked(self.shelves.link(&account), account)
+                match self.shelves.link(&account) {
+                    Ok(id) => {
+                        self.copier.wake();
+                        News::Linked(id, account)
+                    }
+                    Err(error) => {
+                        error!(%error, "the books of the server have no place on this device");
+                        return None;
+                    }
+                }
             }
             Order::SignOut => {
-                self.shelves.unlink();
+                if let Err(error) = self.shelves.unlink() {
+                    warn!(%error, "books of the server are left on this device");
+                }
                 self.keep(ACCOUNT, &None::<Account>);
                 return None;
             }
-            Order::Mark(..) | Order::Settle | Order::Habit(..) | Order::Keep(_) => return None,
+            Order::Mark(..)
+            | Order::Settle
+            | Order::Habit(..)
+            | Order::Keep(_)
+            | Order::Copy(..)
+            | Order::Uncopy(..) => return None,
         })
+    }
+
+    /// The server may not know yet where the reader is; and the copies are to know
+    /// what it does.
+    fn recall(&self, books: &mut [Book]) {
+        for book in &mut *books {
+            let name = self.shelves.lasting_name(&book.key);
+            let newer = name.and_then(|name| self.owed.newer(&name, book.progress));
+            book.progress = newer.unwrap_or(book.progress);
+        }
+        let shelf = books.first().map(|book| book.key.shelf);
+        if let Some(copies) = shelf.and_then(|shelf| self.shelves.copies(shelf))
+            && let Err(error) = copies.refresh(books)
+        {
+            warn!(%error, "the copies do not know where the reader is");
+        }
+    }
+
+    fn tell_copies(&self, id: ShelfId) {
+        if let Some(copies) = self.shelves.copies(id) {
+            (self.tell)(News::Copies(id, copies.copied()));
+        }
+    }
+
+    /// Changes what is kept of a server on this device.
+    fn change_copies(
+        &self,
+        id: ShelfId,
+        change: impl FnOnce(&Copies) -> shelf::Result<()>,
+    ) -> shelf::Result<()> {
+        let copies = self.shelves.copies(id).ok_or(shelf::Error::Gone)?;
+        let changed = change(&copies);
+        self.tell_copies(id);
+        self.copier.wake();
+        changed
     }
 
     fn home(&self, id: ShelfId) -> shelf::Result<HomeRows> {
         let shelf = self.shelves.of(id)?;
-        let started = shelf.started()?;
+        let mut started = shelf.started()?;
+        self.recall(&mut started);
+        started.retain(|book| !book.progress.finished);
         if id == DRIVES {
             let latest = vec![(None, shelf.latest(None)?)];
             return Ok(HomeRows { started, latest });
@@ -260,6 +341,15 @@ impl Desk {
         }
     }
 
+    fn mark(&self, marks: &Marks, book: &shelf::Key, progress: Progress) -> shelf::Result<()> {
+        let name = self.shelves.lasting_name(book).ok_or(shelf::Error::Gone)?;
+        marks.keep(&name, progress)?;
+        match self.shelves.copies(book.shelf) {
+            Some(copies) => copies.mark(&book.id, progress),
+            None => Ok(()),
+        }
+    }
+
     /// Writes where the reader is, and what they chose.
     fn write(&self, orders: &Receiver<Order>, marks: &Marks) {
         for order in orders {
@@ -268,11 +358,13 @@ impl Desk {
                     let drives = self.shelves.of(DRIVES);
                     drives.and_then(|drives| drives.mark(&book.id, progress))
                 }
-                Order::Mark(book, progress) => self
-                    .shelves
-                    .lasting_name(&book)
-                    .ok_or(shelf::Error::Gone)
-                    .and_then(|name| Ok(marks.keep(&name, progress)?)),
+                Order::Mark(book, progress) => self.mark(marks, &book, progress),
+                Order::Copy(details, books) => {
+                    self.change_copies(details.series.key.shelf, |it| it.want(&details, &books))
+                }
+                Order::Uncopy(series, books) => {
+                    self.change_copies(series.shelf, |it| it.drop_books(&series.id, &books))
+                }
                 Order::Habit(series, habit) => self
                     .shelves
                     .lasting_name(&series)

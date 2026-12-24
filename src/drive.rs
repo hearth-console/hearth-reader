@@ -17,7 +17,7 @@ use crate::mounts::Mounts;
 use crate::naming::{self, Name};
 use crate::notes::Notes;
 use crate::shelf::{
-    Book, Cover, Details, Error, Key, Library, Pages, Part, Progress, Result, Series, Shelf,
+    self, Book, Cover, Details, Error, Key, Library, Pages, Part, Progress, Result, Series, Shelf,
     ShelfId,
 };
 
@@ -325,27 +325,14 @@ impl Shelf for Drives {
 
     fn started(&self) -> Result<Vec<Book>> {
         let folders = self.folders();
-        let mut started: Vec<Book> = folders
-            .iter()
-            .filter_map(|(id, folder)| {
-                let details = Details {
-                    series: self.series(id, folder),
-                    authors: Vec::new(),
-                    summary: String::new(),
-                    flow: None,
-                    books: self.books(id, folder),
-                };
-                let is_read = |book: &Book| book.progress != Progress::default();
-                if !details.books.iter().any(is_read) {
-                    return None;
-                }
-                let next = details.next()?;
-                details.books.into_iter().nth(next)
-            })
-            .filter(|book| !book.progress.finished)
-            .collect();
-        started.sort_by_key(|book| std::cmp::Reverse(book.progress.at));
-        Ok(started)
+        let all = folders.iter().map(|(id, folder)| Details {
+            series: self.series(id, folder),
+            authors: Vec::new(),
+            summary: String::new(),
+            flow: None,
+            books: self.books(id, folder),
+        });
+        Ok(shelf::started(all))
     }
 
     fn latest(&self, _: Option<&str>) -> Result<Part> {
@@ -360,13 +347,7 @@ impl Shelf for Drives {
     }
 
     fn search(&self, words: &str) -> Result<Vec<Series>> {
-        let words = words.to_lowercase();
-        let mut series = self.all_series();
-        series.retain(|series| {
-            let title = series.title.to_lowercase();
-            words.split_whitespace().all(|word| title.contains(word))
-        });
-        Ok(series)
+        Ok(shelf::with_words(self.all_series(), words))
     }
 
     fn details(&self, id: &str) -> Result<Details> {

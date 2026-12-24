@@ -2,53 +2,63 @@
 //! may be off, or refuse the reader until they sign in again.
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
 
 use tracing::warn;
 
 use crate::notes::Notes;
+use crate::retry;
 use crate::server;
 use crate::shelf::{self, Progress};
 use crate::shelves::Shelves;
-
-/// When to tell a server again what it did not hear; twice as long each time.
-const RETRY_AFTER: Duration = Duration::from_secs(15);
-const RETRY_AFTER_MOST: Duration = Duration::from_mins(5);
 
 /// Told that the server heard something, on the thread that tells it.
 type Heard = Box<dyn Fn() + Send>;
 
 /// The thread that tells the server ends with it, once it has told the last.
 pub struct Marks {
-    /// By the lasting names of the books.
-    owed: Arc<Mutex<Notes<Progress>>>,
+    owed: Arc<Owed>,
     more: Sender<()>,
 }
 
 struct Teller {
     shelves: Arc<Shelves>,
-    owed: Arc<Mutex<Notes<Progress>>>,
+    owed: Arc<Owed>,
     heard: Heard,
     /// Dropped last.
     _done: Sender<()>,
 }
 
-fn lock(owed: &Mutex<Notes<Progress>>) -> MutexGuard<'_, Notes<Progress>> {
-    owed.lock().unwrap_or_else(PoisonError::into_inner)
+/// By the lasting names of the books.
+pub struct Owed(Mutex<Notes<Progress>>);
+
+impl Owed {
+    pub fn new(owed: Notes<Progress>) -> Self {
+        Self(Mutex::new(owed))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Notes<Progress>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where the reader is in a book, if they read it since the server told.
+    pub fn newer(&self, book: &str, told: Progress) -> Option<Progress> {
+        // A mark that was taken off has no time, and is the last thing done.
+        let is_newer = |owed: &Progress| owed.at.is_none() || owed.at > told.at;
+        self.lock().of(book).filter(is_newer)
+    }
 }
 
 impl Marks {
     /// `done` is closed once the thread has ended.
     pub fn open(
-        owed: Notes<Progress>,
+        owed: Arc<Owed>,
         shelves: Arc<Shelves>,
         heard: Heard,
         done: Sender<()>,
     ) -> io::Result<Self> {
-        let owed = Arc::new(Mutex::new(owed));
         let teller = Teller {
             shelves,
             owed: Arc::clone(&owed),
@@ -58,14 +68,14 @@ impl Marks {
         let (more, asked) = mpsc::channel();
         thread::Builder::new()
             .name("marks".to_owned())
-            .spawn(move || teller.run(&asked))?;
+            .spawn(move || retry::until_done(&asked, || teller.tell()))?;
         Ok(Self { owed, more })
     }
 
     /// Keeps the mark of a book, and has the server told. Pages are turned
     /// faster than a server answers: only the last mark of a book counts.
     pub fn keep(&self, book: &str, progress: Progress) -> io::Result<()> {
-        let kept = lock(&self.owed).keep(book, progress);
+        let kept = self.owed.lock().keep(book, progress);
         // The thread lasts as long as this.
         let _ = self.more.send(());
         kept
@@ -73,30 +83,10 @@ impl Marks {
 }
 
 impl Teller {
-    fn run(&self, asked: &Receiver<()>) {
-        let mut pause = RETRY_AFTER;
-        // Those of the last run.
-        let mut is_all_told = self.tell();
-        loop {
-            let more = if is_all_told {
-                asked.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                asked.recv_timeout(pause)
-            };
-            match more {
-                Ok(()) => pause = RETRY_AFTER,
-                Err(RecvTimeoutError::Timeout) => pause = (2 * pause).min(RETRY_AFTER_MOST),
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-            for () in asked.try_iter() {}
-            is_all_told = self.tell();
-        }
-    }
-
     /// Tells the server that is linked all that it has not heard; false when
     /// something is left for later.
     fn tell(&self) -> bool {
-        let owed = lock(&self.owed).all();
+        let owed = self.owed.lock().all();
         let mut is_all_told = true;
         let mut has_heard = false;
         for (name, progress) in owed {
@@ -118,7 +108,7 @@ impl Teller {
                 }
             }
             has_heard = true;
-            let mut owed = lock(&self.owed);
+            let mut owed = self.owed.lock();
             // The reader may have turned a page in the meantime.
             if owed.of(&name) == Some(progress)
                 && let Err(error) = owed.forget(&name)

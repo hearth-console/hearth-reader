@@ -1,6 +1,7 @@
 //! What the screens draw, described to QML from the state.
 
 use crate::bridge::described::Described;
+use crate::copies::Copy;
 use crate::gallery::{self, Subject as Shown};
 use crate::naming::{Kind as Named, Name};
 use crate::reading::{Beside, Control, Display};
@@ -33,6 +34,7 @@ pub fn home_row(state: &State, row: usize) -> Described {
         Row::Drives(first, _) => Described::default()
             .text("about", "drives")
             .with("isFirst", &(*first == 0)),
+        Row::Copies(_) => Described::default().text("about", "copies"),
         Row::Latest(library, _) => Described::default()
             .text("about", "library")
             .text("name", &library.name),
@@ -50,7 +52,9 @@ pub fn home_row(state: &State, row: usize) -> Described {
 pub fn home_card(state: &State, row: usize, column: usize) -> Described {
     match state.home.rows.get(row) {
         Some(Row::Started(books)) => books.get(column).map(book).unwrap_or_default(),
-        Some(Row::Drives(_, them)) => them.get(column).map(series).unwrap_or_default(),
+        Some(Row::Drives(_, them) | Row::Copies(them)) => {
+            them.get(column).map(series).unwrap_or_default()
+        }
         Some(Row::Latest(_, part)) => match part.series.get(column) {
             Some(one) => series(one),
             None => Described::default().with("more", &true),
@@ -83,7 +87,8 @@ pub fn grid_card(state: &State, index: usize) -> Described {
 }
 
 /// The series that is open: what tells about it, the `count` of its books, the
-/// one that has the `focus`, -1 for the button, and the `next` one to read.
+/// one that has the `focus`, -1 for the `button`s, and the `next` one to read;
+/// whether it `hasCopies` on this device, and is `copied`.
 pub fn series_page(state: &State) -> Described {
     let Some(page) = state.series() else {
         return Described::default().number("count", 0).with("focus", &-1);
@@ -91,6 +96,9 @@ pub fn series_page(state: &State) -> Described {
     let focus = page.focus.and_then(|focus| i32::try_from(focus).ok());
     let described = series(&page.series)
         .with("focus", &focus.unwrap_or(-1))
+        .number("button", page.button)
+        .with("hasCopies", &page.has_copies())
+        .with("copied", &state.is_series_copied())
         .with(
             "waiting",
             &(page.details.is_none() && page.trouble.is_none()),
@@ -109,10 +117,24 @@ pub fn series_page(state: &State) -> Described {
     }
 }
 
+/// A book of the series; how far its `copy` is, if there is one, and which share
+/// of it is `copied`.
 pub fn series_book(state: &State, index: usize) -> Described {
     let details = state.series().and_then(|page| page.details.as_ref());
     let one = details.and_then(|details| details.books.get(index));
-    one.map(book).unwrap_or_default()
+    one.map(|one| {
+        let described = book(one);
+        match state.copy(&one.key) {
+            None => described,
+            Some(Copy::Waiting) => described.text("copy", "waiting"),
+            Some(Copy::Part(there, pages)) => described
+                .text("copy", "part")
+                .with("copied", &(there as f64 / pages.max(1) as f64)),
+            Some(Copy::Whole) => described.text("copy", "whole"),
+            Some(Copy::Failed) => described.text("copy", "failed"),
+        }
+    })
+    .unwrap_or_default()
 }
 
 /// The pages: where the reader is, how they are shown, the controls over them,

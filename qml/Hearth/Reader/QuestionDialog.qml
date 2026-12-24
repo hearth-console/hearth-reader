@@ -14,6 +14,8 @@ DialogLayer {
     required property string details
     // Of its buttons, the one that changes nothing first.
     required property list<string> answers
+    // One under the other, and not side by side.
+    property bool stacked: false
 
     active: shown && !reader.touch
     buttonLabels: reader.buttonLabels
@@ -37,10 +39,11 @@ DialogLayer {
         text: root.details
     }
 
-    Row {
-        id: row
+    Grid {
+        id: grid
 
         width: parent.width
+        columns: root.stacked ? 1 : root.answers.length
         spacing: root.metrics.space3
 
         Repeater {
@@ -50,7 +53,7 @@ DialogLayer {
                 required property int index
                 required property string modelData
 
-                width: (row.width - (root.answers.length - 1) * row.spacing) / root.answers.length
+                width: (grid.width - (grid.columns - 1) * grid.spacing) / grid.columns
                 metrics: root.metrics
                 focused: root.active && index === root.reader.overFocus
                 text: modelData

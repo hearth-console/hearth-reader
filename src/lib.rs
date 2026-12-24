@@ -2,7 +2,10 @@
 //! controller.
 
 pub mod archive;
+pub mod backed;
 pub mod bridge;
+pub mod copier;
+pub mod copies;
 pub mod drive;
 pub mod files;
 pub mod gallery;
@@ -15,6 +18,7 @@ pub mod naming;
 pub mod notes;
 pub mod picture;
 pub mod reading;
+pub mod retry;
 pub mod room;
 pub mod server;
 pub mod shelf;

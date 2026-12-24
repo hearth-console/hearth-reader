@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use jiff::Zoned;
+use jiff::civil::Date;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -98,7 +99,15 @@ struct Desk {
     habits: Mutex<Notes<Habit>>,
     owed: Arc<Owed>,
     copier: Copier,
+    genres: Mutex<Option<Genres>>,
     tell: Tell,
+}
+
+/// The genres of a server that have a row, which are others each day.
+struct Genres {
+    shelf: ShelfId,
+    day: Date,
+    chosen: Vec<Category>,
 }
 
 impl Workers {
@@ -132,6 +141,7 @@ impl Workers {
         let desk = Arc::new(Desk {
             owed,
             copier,
+            genres: Mutex::default(),
             shelves,
             kept,
             habits: Mutex::new(habits),
@@ -251,7 +261,13 @@ impl Desk {
                 let result = shelf(id).and_then(|it| it.all(category.as_ref(), part));
                 News::Part(request, part, result)
             }
-            Order::Genres(request, id) => News::Genres(request, self.genres(id)),
+            Order::Genres(request, id) => match self.genres(id) {
+                Ok(genres) => News::Genres(request, genres),
+                Err(error) => {
+                    warn!(%error, "the genres of the server are not shown");
+                    return None;
+                }
+            },
             Order::About(key) => match shelf(key.shelf).and_then(|it| it.open(&key.id)) {
                 Ok(Inside::Books(details)) => News::About(key, details.into()),
                 Ok(Inside::Series(_)) => return None,
@@ -373,10 +389,21 @@ impl Desk {
         }
     }
 
-    /// The series of some genres, which are others each day.
+    /// The series of some genres. Once they are chosen, the others are not asked
+    /// for again that day.
     fn genres(&self, id: ShelfId) -> shelf::Result<Vec<(Category, Part)>> {
         let shelf = self.shelves.of(id)?;
         let day = Zoned::now().date();
+        let chosen = self.chosen().as_ref().and_then(|it| {
+            let is_current = it.shelf == id && it.day == day;
+            is_current.then(|| it.chosen.clone())
+        });
+        if let Some(chosen) = chosen {
+            return match latest(&*shelf, chosen, MOST_GENRES, 1) {
+                (rows, Some(error)) if rows.is_empty() => Err(error),
+                (rows, _) => Ok(rows),
+            };
+        }
         let mut genres = shelf.genres()?;
         genres.sort_by_cached_key(|genre| {
             Uuid::new_v5(
@@ -388,8 +415,25 @@ impl Desk {
         let (rows, failure) = latest(&*shelf, genres, MOST_GENRES, FEWEST_OF_GENRE);
         match failure {
             Some(error) if rows.is_empty() => Err(error),
-            _ => Ok(rows),
+            // Others may do the next time.
+            Some(_) => Ok(rows),
+            None => {
+                // A server that is still reading its books may have more soon.
+                if !rows.is_empty() {
+                    let chosen = rows.iter().map(|(genre, _)| genre.clone()).collect();
+                    *self.chosen() = Some(Genres {
+                        shelf: id,
+                        day,
+                        chosen,
+                    });
+                }
+                Ok(rows)
+            }
         }
+    }
+
+    fn chosen(&self) -> MutexGuard<'_, Option<Genres>> {
+        self.genres.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn sign_out(&self) -> shelf::Result<()> {

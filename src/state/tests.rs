@@ -735,21 +735,28 @@ fn the_focus_stays_on_its_series_when_a_drive_comes() {
 }
 
 #[test]
-fn the_genres_are_asked_for_once_a_day() -> TestResult {
-    let mut state = State::new(Some((SERVER, account()?)), PREFERENCES);
-    let asked = |state: &mut State| {
-        bring(state, SERVER, Ok(HomeRows::default()));
-        let orders = state.take_orders();
-        let is_genres = |order: &Order| matches!(order, Order::Genres(..));
-        orders.iter().any(is_genres).then_some(state.request)
+fn the_focus_comes_back_to_what_was_chosen_at_the_top() {
+    let rows = || {
+        Ok(HomeRows {
+            started: vec![book(1)],
+            latest: Vec::new(),
+        })
     };
-    let request = asked(&mut state).ok_or("not asked")?;
-    let gone = server::Error::Failed(ureq::Error::BadUri("cut".to_owned()));
-    state.learn(News::Genres(request, Err(shelf::Error::Server(gone))));
-    let request = asked(&mut state).ok_or("not asked again")?;
-    state.learn(News::Genres(request, Ok(Vec::new())));
-    assert_eq!(asked(&mut state), None);
-    Ok(())
+    // Before the rows come.
+    let mut state = State::new(None, PREFERENCES);
+    press(&mut state, &[Button::Confirm]);
+    assert_eq!(state.page(), Page::Asking);
+    bring(&mut state, DRIVES, rows());
+    assert_eq!(state.home.row, None);
+
+    // By a finger, after the rows were used.
+    let mut state = State::new(None, PREFERENCES);
+    bring(&mut state, DRIVES, rows());
+    press(&mut state, &[Button::Right]);
+    state.choose(0, 1);
+    assert_eq!(state.page(), Page::Settings);
+    bring(&mut state, DRIVES, rows());
+    assert_eq!(state.home.row, None);
 }
 
 fn find(request: Request, address: &str) -> Order {

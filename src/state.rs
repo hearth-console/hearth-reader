@@ -98,7 +98,7 @@ pub enum News {
     /// A drive came or went.
     Drives,
     Home(Request, ShelfId, shelf::Result<HomeRows>),
-    Genres(Request, shelf::Result<Vec<(Category, Part)>>),
+    Genres(Request, Vec<(Category, Part)>),
     About(shelf::Key, About),
     /// The number of a part, and what it holds.
     Part(Request, usize, shelf::Result<Part>),
@@ -438,13 +438,8 @@ impl State {
                 }
             }
             News::Genres(request, genres) => {
-                let asked = self.home.genres_asked.map(|(request, _)| request);
-                if asked == Some(request) {
-                    match genres {
-                        Ok(genres) => self.home.genres = genres,
-                        // They are asked for again with the rest.
-                        Err(_) => self.home.genres_asked = None,
-                    }
+                if self.home.genres_asked == request {
+                    self.home.genres = genres;
                     self.home.arrange(&self.shelves());
                 }
             }
@@ -520,11 +515,9 @@ impl State {
         let trouble = match brought {
             Ok(rows) => {
                 self.home.brought.insert(shelf, rows);
-                let today = jiff::Zoned::now().date();
-                let is_asked = self.home.genres_asked.is_some_and(|(_, day)| day == today);
-                if shelf != DRIVES && !is_asked {
+                if shelf != DRIVES {
                     let request = self.next_request();
-                    self.home.genres_asked = Some((request, today));
+                    self.home.genres_asked = request;
                     self.orders.push(Order::Genres(request, shelf));
                 }
                 // It may tell otherwise now.
@@ -616,9 +609,7 @@ impl State {
                 page.focus = same.or(page.focus.and_then(|focus| Some(focus.min(last?))));
                 page.series = details.series.clone();
                 page.trouble = None;
-                self.home.renew(&page.series);
                 page.details = Some(details);
-                self.home.arrange(&self.shelves());
                 self.link_books();
             }
             // What is there already stays to be seen.
@@ -711,7 +702,7 @@ impl State {
         }
         self.home.trouble = None;
         self.home.genres = Vec::new();
-        self.home.genres_asked = None;
+        self.home.genres_asked = 0;
         self.home.copied = Copied::default();
     }
 
@@ -1012,6 +1003,7 @@ impl State {
     }
 
     fn press_top(&mut self) {
+        self.home.led = Led::Top;
         match self.home.tops[self.home.top].clone() {
             Top::Category(shelf, category) => self.open_category(shelf, category),
             Top::Search => self.ask_text(Question::Search),

@@ -518,17 +518,22 @@ impl Copies {
     }
 
     pub fn pages(&self, book: &str) -> Option<Pages> {
-        {
-            let kept = self.kept();
-            let mut all = kept.series.values().flat_map(|series| &series.books);
-            all.find(|it| it.id == book && it.stage == Stage::Whole)?;
-        }
-        files::read(&self.place(book).join(PAGES)).ok()?
+        let place = self.whole(book)?;
+        files::read(&place.join(PAGES)).ok()?
     }
 
-    /// The file of the picture of a page, if it is there already.
+    /// The file of the picture of a page. Those of a book that is not whole may
+    /// not go with what the server has now.
     pub fn page(&self, book: &str, index: usize) -> Option<Vec<u8>> {
-        fs::read(self.place(book).join(index.to_string())).ok()
+        fs::read(self.whole(book)?.join(index.to_string())).ok()
+    }
+
+    /// Where a book is, once all its pages are there.
+    fn whole(&self, book: &str) -> Option<PathBuf> {
+        let kept = self.kept();
+        let mut all = kept.series.values().flat_map(|series| &series.books);
+        all.find(|it| it.id == book && it.stage == Stage::Whole)?;
+        Some(self.place(book))
     }
 
     pub fn cover(&self, of: &Cover) -> Option<Vec<u8>> {

@@ -88,9 +88,9 @@ impl Files {
 
     /// What a book shows before its first picture is read.
     pub fn pages(&self, book: &str, ask: Ask) -> shelf::Result<Pages> {
-        self.with(book, ask, |archive, version| {
+        self.with(book, ask, |archive, file| {
             Ok(Pages {
-                version: version.cloned(),
+                version: Some(file.identity()),
                 ..archive.outline()?
             })
         })
@@ -107,7 +107,7 @@ impl Files {
         &self,
         book: &str,
         ask: Ask,
-        act: impl FnOnce(&mut Archive, Option<&String>) -> shelf::Result<T>,
+        act: impl FnOnce(&mut Archive, &Remote) -> shelf::Result<T>,
     ) -> shelf::Result<T> {
         let is_whole = lock(&self.replaced).contains(book);
         let done = self.held(book)?.with(ask, is_whole, act);
@@ -129,7 +129,7 @@ impl Held {
         &self,
         ask: Ask,
         is_whole: bool,
-        act: impl FnOnce(&mut Archive, Option<&String>) -> shelf::Result<T>,
+        act: impl FnOnce(&mut Archive, &Remote) -> shelf::Result<T>,
     ) -> shelf::Result<T> {
         // The others that ask for it wait.
         let mut opened = lock(&self.book);
@@ -142,14 +142,13 @@ impl Held {
             }
         };
         let done = match archive {
-            Some(archive) => act(archive, file.version.as_ref()),
+            Some(archive) => act(archive, &file),
             None => {
                 let reader = Reader {
                     file: Arc::clone(&file),
                     position: 0,
                 };
-                Archive::of(reader)
-                    .and_then(|opened| act(archive.insert(opened), file.version.as_ref()))
+                Archive::of(reader).and_then(|opened| act(archive.insert(opened), &file))
             }
         };
         // What the archive makes of a piece that did not come says less.
@@ -254,6 +253,12 @@ impl Remote {
         Ok(remote)
     }
 
+    /// What tells it from another, as far as the server says: its length at least.
+    fn identity(&self) -> String {
+        let version = self.version.as_deref().unwrap_or_default();
+        format!("{} {version}", self.length)
+    }
+
     fn make_sure_it_is_awaited(&self) -> shelf::Result<()> {
         let is_given_up = self.is_given_up.load(Ordering::Relaxed);
         (!is_given_up).then_some(()).ok_or(shelf::Error::Unwanted)
@@ -283,7 +288,7 @@ impl Remote {
     fn ask(&self, start: u64) -> shelf::Result<Piece> {
         self.make_sure_it_is_awaited()?;
         match piece(&self.ask, start) {
-            // The file ends before that now.
+            // It ends before that now, or only comes whole.
             Ok(None) | Err(Error::Failed(ureq::Error::StatusCode(416))) => {
                 Err(shelf::Error::Replaced)
             }

@@ -585,11 +585,11 @@ fn bounds(asked: &Asked) -> Option<(usize, usize)> {
     Some((start.parse().ok()?, end.parse().ok()?))
 }
 
-/// These bytes of a file, as far as it goes.
+/// These bytes of a file, as far as it goes, after the line of its version.
 fn part(file: &[u8], start: usize, end: usize, tag: &str) -> Answer {
     let end = (end + 1).min(file.len());
     let header = format!(
-        "ETag: \"{tag}\"\r\nContent-Range: bytes {start}-{}/{}",
+        "{tag}Content-Range: bytes {start}-{}/{}",
         end - 1,
         file.len()
     );
@@ -598,12 +598,14 @@ fn part(file: &[u8], start: usize, end: usize, tag: &str) -> Answer {
 
 #[test]
 fn a_file_that_is_replaced_is_copied_from_its_start() -> TestResult {
-    copy_while_replaced(false)?;
-    copy_while_replaced(true)
+    copy_while_replaced(false, ["ETag: \"old\"\r\n", "ETag: \"new\"\r\n"])?;
+    copy_while_replaced(true, ["ETag: \"old\"\r\n", "ETag: \"new\"\r\n"])?;
+    // Only their lengths tell them apart.
+    copy_while_replaced(true, [""; 2])
 }
 
 /// The copy may end in the meantime, and only go on once the file is another.
-fn copy_while_replaced(is_cut: bool) -> TestResult {
+fn copy_while_replaced(is_cut: bool, tags: [&'static str; 2]) -> TestResult {
     let long = |name: &str| picture(&name.repeat(3 << 19));
     let book = |names: [&str; 3]| -> io::Result<Vec<u8>> {
         let mut pictures = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
@@ -615,8 +617,7 @@ fn copy_while_replaced(is_cut: bool) -> TestResult {
         }
         Ok(pictures.finish()?.into_inner())
     };
-    let (old, new) = (book(["1", "2", "3"])?, book(["a", "b", "c"])?);
-    assert_eq!(old.len(), new.len());
+    let (old, new) = (book(["1", "2", "3"])?, book(["a", "b", "cc"])?);
     let is_replaced = Arc::new(AtomicBool::new(false));
     let is_new = Arc::clone(&is_replaced);
     let (server, _asked) = serve_asked(move |asked| {
@@ -624,7 +625,7 @@ fn copy_while_replaced(is_cut: bool) -> TestResult {
             return closed_catalogue(asked);
         }
         let Some((start, end)) = bounds(asked) else {
-            return (200, "ETag: \"new\"".to_owned(), new.clone());
+            return (200, "X-Any: any".to_owned(), new.clone());
         };
         // The server gives less at once than it is asked for.
         let end = end.min(start + (1 << 19) - 1);
@@ -633,9 +634,9 @@ fn copy_while_replaced(is_cut: bool) -> TestResult {
             return plain(AWAY, "");
         }
         if is_new.load(Ordering::Relaxed) {
-            part(&new, start, end, "new")
+            part(&new, start, end, tags[1])
         } else {
-            part(&old, start, end, "old")
+            part(&old, start, end, tags[0])
         }
     })?;
     let owing = Owing::new()?;
@@ -651,7 +652,8 @@ fn copy_while_replaced(is_cut: bool) -> TestResult {
     copy_until(&owing.shelves, &copies, |it| {
         is_replaced.load(Ordering::Relaxed) && it.states()[&book] == Copy::Waiting
     })?;
-    assert_eq!(copies.page(&book.id, 0), Some(long("1")));
+    assert!(copies.has_page(&book.id, 0));
+    assert_eq!(copies.page(&book.id, 0), None);
     // It does not wait to go on when it starts again.
     let owing = Owing::on(owing.state)?;
     let id = owing.shelves.link(&account)?;
@@ -660,7 +662,7 @@ fn copy_while_replaced(is_cut: bool) -> TestResult {
     copy_until(&owing.shelves, &copies, |it| {
         it.states()[&book] == Copy::Whole
     })?;
-    for (index, name) in ["a", "b", "c"].iter().enumerate() {
+    for (index, name) in ["a", "b", "cc"].iter().enumerate() {
         assert_eq!(copies.page(&book.id, index), Some(long(name)));
     }
     Ok(())
@@ -676,9 +678,7 @@ fn a_file_is_read_whatever_the_server_says_of_its_version() -> TestResult {
             match bounds(asked) {
                 // By a few bytes at once.
                 Some((start, _)) if start < file.len() => {
-                    let (status, header, body) = part(&file, start, start + 99, "");
-                    let range = header.lines().last().unwrap_or_default();
-                    (status, format!("{}{range}", tags(count.get())), body)
+                    part(&file, start, start + 99, &tags(count.get()))
                 }
                 _ => (status, header, file),
             }

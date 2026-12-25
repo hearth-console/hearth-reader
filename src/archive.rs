@@ -1,13 +1,14 @@
 //! A book in a file: the pictures of a CBZ or a CBR, or those of a directory.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use image::ImageReader;
 use quick_xml::events::Event;
-use rar_reader::Limits;
+use rar_reader::{Format, Limits, Method, Unsupported};
 use zip::ZipArchive;
 use zip::result::ZipError;
 
@@ -49,7 +50,8 @@ pub struct Archive {
 enum Inside {
     Directory(PathBuf),
     Zip(Box<ZipArchive<Bytes>>),
-    Rar(Box<rar_reader::Archive<Bytes>>),
+    /// With where each file is, by its name.
+    Rar(Box<rar_reader::Archive<Bytes>>, HashMap<String, usize>),
 }
 
 type Bytes = BufReader<Box<dyn Source>>;
@@ -90,7 +92,9 @@ impl From<rar_reader::Error> for Error {
     fn from(error: rar_reader::Error) -> Self {
         match error {
             rar_reader::Error::Io(error) => Self::File(error),
-            rar_reader::Error::Unsupported(what) => Self::Unsupported(what.to_string()),
+            rar_reader::Error::Unsupported(_) | rar_reader::Error::Limit(_) => {
+                Self::Unsupported(error.to_string())
+            }
             error => Self::Damaged(error.to_string()),
         }
     }
@@ -161,9 +165,29 @@ impl Archive {
         // A page may be read as many times as the reader wants.
         limits.max_total_size = u64::MAX;
         let archive = rar_reader::Archive::with_limits(file, limits)?;
-        let files = archive.entries().iter().filter(|entry| entry.is_file());
-        let names = files.map(path_of).collect();
-        Ok(Self::new(Inside::Rar(Box::new(archive)), names))
+        let is_old = archive.format() == Format::Rar4;
+        let mut places = HashMap::new();
+        for (index, entry) in archive.entries().iter().enumerate() {
+            if !entry.is_file() {
+                continue;
+            }
+            if entry.encrypted {
+                return Err(rar_reader::Error::Unsupported(Unsupported::EncryptedData).into());
+            }
+            if is_old && entry.solid && entry.method != Method::Store {
+                return Err(rar_reader::Error::Unsupported(Unsupported::Rar4Solid).into());
+            }
+            places.insert(path_of(entry), index);
+        }
+        let names = places.keys().cloned().collect();
+        let mut book = Self::new(Inside::Rar(Box::new(archive), places), names);
+        // Some ways to compress are only known from the file itself.
+        if let Some(first) = book.pages.first().cloned()
+            && let Err(error @ Error::Unsupported(_)) = book.read(&first, 1)
+        {
+            return Err(error);
+        }
+        Ok(book)
     }
 
     fn new(inside: Inside, mut pages: Vec<String>) -> Self {
@@ -211,8 +235,12 @@ impl Archive {
         self.read(&name, LARGEST_FILE)
     }
 
-    /// The size of each page, from the start of its file.
+    /// The size of each page, from the start of its file. Not in a solid RAR,
+    /// where a file is only read after all those before it.
     fn sizes(&mut self) -> Vec<Option<Size>> {
+        if matches!(&self.inside, Inside::Rar(archive, _) if archive.is_solid()) {
+            return vec![None; self.pages.len()];
+        }
         let pages = self.pages.clone();
         let sizes = pages.iter().map(|name| size(&self.read(name, HEAD).ok()?));
         sizes.collect()
@@ -237,14 +265,13 @@ impl Archive {
                 .by_name(name)?
                 .take(most)
                 .read_to_end(&mut content)?,
-            Inside::Rar(archive) => {
-                let mut entries = archive.entries().iter();
-                let index = entries.position(|entry| path_of(entry) == name);
+            Inside::Rar(archive, places) => {
+                let index = *places.get(name).ok_or(Error::Gone)?;
                 let mut start = Start {
                     bytes: Vec::new(),
                     most: usize::try_from(most).unwrap_or(usize::MAX),
                 };
-                let done = archive.extract(index.ok_or(Error::Gone)?, &mut start);
+                let done = archive.extract(index, &mut start);
                 if start.bytes.len() < start.most {
                     done?;
                 }
@@ -337,8 +364,16 @@ mod tests {
         assert_eq!(about(b"\xff\xfe"), About::default());
     }
 
-    /// A RAR 4 file that holds these files, not compressed.
-    fn rar(files: &[(&str, &[u8])]) -> std::result::Result<Vec<u8>, std::num::TryFromIntError> {
+    const STORED: u8 = 0x30;
+    const COMPRESSED: u8 = 0x33;
+
+    /// A RAR 4 file that holds these files as they are, but says that they have
+    /// these flags and were written this way.
+    fn rar(
+        files: &[(&str, &[u8])],
+        flags: u8,
+        method: u8,
+    ) -> std::result::Result<Vec<u8>, std::num::TryFromIntError> {
         let block = |start: Vec<u8>| {
             let check = crc32(&start).to_le_bytes();
             [check[..2].to_vec(), start].concat()
@@ -347,14 +382,14 @@ mod tests {
         rar.extend(block(vec![0x73, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0]));
         for (name, content) in files {
             let length = u32::try_from(content.len())?.to_le_bytes();
-            let mut start = vec![0x74, 0, 0x80];
+            let mut start = vec![0x74, flags, 0x80];
             start.extend(u16::try_from(32 + name.len())?.to_le_bytes());
             start.extend([length, length].concat());
             // From Unix.
             start.push(3);
             start.extend(crc32(content).to_le_bytes());
-            // When, the version, and that it is not compressed.
-            start.extend([0, 0, 0x21, 0, 29, 0x30]);
+            // When, the version and the method.
+            start.extend([0, 0, 0x21, 0, 29, method]);
             start.extend(u16::try_from(name.len())?.to_le_bytes());
             start.extend([0; 4]);
             start.extend(name.as_bytes());
@@ -387,7 +422,7 @@ mod tests {
             ("Blake\\cut.png", b"not a picture"),
             ("ComicInfo.xml", about),
         ];
-        let mut book = Archive::of(io::Cursor::new(rar(&files)?))?;
+        let mut book = Archive::of(io::Cursor::new(rar(&files, 0, STORED)?))?;
         let pages = book.describe()?;
         let sizes = [None, Size::new(10, 30), Size::new(20, 30)];
         assert_eq!(pages.sizes, sizes);
@@ -395,6 +430,46 @@ mod tests {
         assert_eq!(book.page(1)?, first);
         assert_eq!(book.page(2)?, second);
         assert_eq!(book.read("Blake/p2.png", 8)?, first[..8]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cbr_that_cannot_be_read_says_so_when_it_opens()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        const ENCRYPTED: u8 = 0x04;
+        const SOLID: u8 = 0x10;
+        const UNKNOWN: u8 = 0x36;
+        let files: [(&str, &[u8]); 1] = [("1.png", b"a page")];
+        for (flags, method) in [(ENCRYPTED, STORED), (SOLID, COMPRESSED), (0, UNKNOWN)] {
+            let book = Archive::of(io::Cursor::new(rar(&files, flags, method)?));
+            assert!(matches!(book, Err(Error::Unsupported(_))));
+        }
+        assert!(Archive::of(io::Cursor::new(rar(&files, SOLID, STORED)?)).is_ok());
+        // One damaged page does not hide the others.
+        assert!(Archive::of(io::Cursor::new(rar(&files, 0, COMPRESSED)?)).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn compressed_cbr_are_read_in_any_order() -> Result<()> {
+        let old: &[u8] = include_bytes!("../tests/rar/compressed.rar");
+        let solid: &[u8] = include_bytes!("../tests/rar/solid.rar");
+        for file in [old, solid] {
+            let mut book = Archive::of(io::Cursor::new(file))?;
+            let Inside::Rar(_, places) = &book.inside else {
+                return Err(Error::Gone);
+            };
+            let mut names: Vec<String> = places.keys().cloned().collect();
+            names.sort();
+            assert!(names.len() > 2);
+            let read = |book: &mut Archive, name: &String| book.read(name, LARGEST_FILE);
+            let forth: Result<Vec<_>> = names.iter().map(|it| read(&mut book, it)).collect();
+            let back: Result<Vec<_>> = names.iter().rev().map(|it| read(&mut book, it)).collect();
+            let mut back = back?;
+            back.reverse();
+            assert_eq!(forth?, back);
+            assert!(back.iter().all(|it| !it.is_empty()));
+        }
         Ok(())
     }
 }

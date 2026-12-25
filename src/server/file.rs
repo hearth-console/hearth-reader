@@ -1,6 +1,7 @@
 //! The books that a server only gives as files. A book is open as soon as the
 //! list of its pages is there, and each page is fetched when it is read, where
-//! the server gives a file by pieces.
+//! the server gives a file by pieces. A RAR has no such list: the start of each
+//! of its files is fetched, which is most of it when they are small.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -108,15 +109,13 @@ impl Files {
             }
         };
         // What the archive makes of a piece that did not come says less.
-        match lock(&file.failure).take() {
-            Some(error) => {
-                if matches!(error, shelf::Error::Gone) {
-                    *opened = Opened::default();
-                }
-                Err(error)
-            }
-            None => done,
+        let failure = lock(&file.failure).take();
+        // What came may not be the book: it is asked for again next time.
+        let is_no_book = failure.is_none() && archive.is_none();
+        if is_no_book || matches!(failure, Some(shelf::Error::Replaced)) {
+            *opened = Opened::default();
         }
+        failure.map_or(done, Err)
     }
 }
 
@@ -135,7 +134,7 @@ struct Remote {
     failure: Mutex<Option<shelf::Error>>,
 }
 
-/// Some bytes of a file on a server.
+/// Some bytes of a file on a server, maybe fewer than it was asked for.
 struct Piece {
     bytes: Vec<u8>,
     /// That of the whole file.
@@ -143,17 +142,22 @@ struct Piece {
     version: Option<String>,
 }
 
-/// `None` when the server only gives the whole, or has another file now.
+/// The bytes from `start` to the end of the piece that they are in. `None` when
+/// the server only gives the whole, or has another file now.
 fn piece(ask: &Ask, start: u64, version: Option<&String>) -> Result<Option<Piece>> {
-    let mut headers = vec![(RANGE, format!("bytes={start}-{}", start + PIECE - 1))];
+    let most = PIECE - start % PIECE;
+    let mut headers = vec![(RANGE, format!("bytes={start}-{}", start + most - 1))];
     headers.extend(version.map(|version| (IF_RANGE, version.clone())));
     let answer = ask(ANSWER_WITHIN, &headers)?;
     if answer.status() != 206 {
         return Ok(None);
     }
     let header = |name| Some(answer.headers().get(name)?.to_str().ok()?.to_owned());
-    let range = header(CONTENT_RANGE);
-    let length = range.and_then(|range| range.rsplit_once('/')?.1.parse().ok());
+    let length = header(CONTENT_RANGE).and_then(|range| {
+        let (place, length) = range.strip_prefix("bytes ")?.split_once('/')?;
+        let is_asked = place.split_once('-')?.0.parse() == Ok(start);
+        is_asked.then(|| length.parse().ok())?
+    });
     // Only a strong one tells one file from another.
     let version = header(ETAG).filter(|tag| !tag.starts_with("W/"));
     let version = version.or_else(|| header(LAST_MODIFIED));
@@ -161,7 +165,7 @@ fn piece(ask: &Ask, start: u64, version: Option<&String>) -> Result<Option<Piece
         return Ok(None);
     };
     Ok(Some(Piece {
-        bytes: bytes(answer, PIECE)?,
+        bytes: bytes(answer, most)?,
         length,
         version,
     }))
@@ -189,7 +193,7 @@ impl Remote {
                 (remote.length, remote.version) = (first.length, first.version.clone());
                 let count = usize::try_from(first.length.div_ceil(PIECE)).unwrap_or(usize::MAX);
                 *lock(&remote.pieces) = vec![false; count];
-                remote.keep(0, &first)?;
+                remote.fill(0, first)?;
             }
             None => remote.fetch_whole(&directory)?,
         }
@@ -221,15 +225,33 @@ impl Remote {
         }
     }
 
-    /// Writes a piece where it belongs.
-    fn keep(&self, index: usize, piece: &Piece) -> shelf::Result<()> {
-        let start = index as u64 * PIECE;
-        let is_whole = piece.bytes.len() as u64 == PIECE.min(self.length - start);
-        // The file was replaced, by one that the server does not tell from it.
-        if piece.length != self.length || !is_whole {
-            return Err(shelf::Error::Gone);
+    fn ask(&self, start: u64) -> shelf::Result<Piece> {
+        self.make_sure_it_is_awaited()?;
+        let piece = piece(&self.ask, start, self.version.as_ref())?;
+        piece.ok_or(shelf::Error::Replaced)
+    }
+
+    /// Writes a piece where it belongs, from its first bytes to its last.
+    fn fill(&self, index: usize, mut part: Piece) -> shelf::Result<()> {
+        let mut at = index as u64 * PIECE;
+        let end = self.length.min(at + PIECE);
+        loop {
+            // A server may overlook that it is asked for the same file.
+            if part.length != self.length || part.version != self.version {
+                return Err(shelf::Error::Replaced);
+            }
+            self.here.write_all_at(&part.bytes, at)?;
+            at += part.bytes.len() as u64;
+            if at >= end {
+                break;
+            }
+            if part.bytes.is_empty() {
+                return Err(shelf::Error::Damaged(
+                    "the server gives no more of it".to_owned(),
+                ));
+            }
+            part = self.ask(at)?;
         }
-        self.here.write_all_at(&piece.bytes, start)?;
         if let Some(is_there) = lock(&self.pieces).get_mut(index) {
             *is_there = true;
         }
@@ -245,10 +267,7 @@ impl Remote {
         {
             return Ok(());
         }
-        self.make_sure_it_is_awaited()?;
-        let start = index as u64 * PIECE;
-        let piece = piece(&self.ask, start, self.version.as_ref())?;
-        self.keep(index, &piece.ok_or(shelf::Error::Gone)?)
+        self.fill(index, self.ask(index as u64 * PIECE)?)
     }
 }
 

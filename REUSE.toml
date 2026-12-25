@@ -24,3 +24,10 @@ path = "docs/images/*.jpg"
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 The Hearth Authors", "David Revoy (https://www.peppercarrot.com)"]
 SPDX-License-Identifier = "GPL-3.0-or-later AND CC-BY-4.0"
+
+# From the tests of libarchive.
+[[annotations]]
+path = "tests/rar/*.rar"
+precedence = "override"
+SPDX-FileCopyrightText = "The libarchive contributors (https://www.libarchive.org)"
+SPDX-License-Identifier = "BSD-2-Clause"

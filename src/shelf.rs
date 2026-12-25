@@ -216,6 +216,9 @@ pub enum Error {
     Unsupported(String),
     #[error("it is not there any more")]
     Gone,
+    /// What was read of it before does not go with what is there now.
+    #[error("another file took its place")]
+    Replaced,
     #[error("nobody waits for it any more")]
     Unwanted,
 }
@@ -227,6 +230,7 @@ impl Error {
         match self {
             Self::Server(error) => error.is_passing() || shelf.libraries().is_err(),
             Self::Gone | Self::Damaged(_) | Self::Unsupported(_) => shelf.libraries().is_err(),
+            Self::Replaced => true,
             Self::File(_) | Self::Unwanted => false,
         }
     }

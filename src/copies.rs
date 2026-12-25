@@ -384,6 +384,13 @@ impl Copies {
         })
     }
 
+    /// Forgets the pages that are there of a book that is being copied.
+    pub fn start_again(&self, book: &str) -> Result<()> {
+        // Held so that no page is written meanwhile.
+        let _kept = self.change()?;
+        Ok(remove(&self.place(book))?)
+    }
+
     pub fn fail(&self, series: &str, book: &str) -> Result<()> {
         self.end(series, book, |it| {
             it.stage = Stage::Failed;

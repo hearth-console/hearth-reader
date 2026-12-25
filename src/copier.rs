@@ -119,6 +119,11 @@ impl Work {
                 }
                 Err(Stop::Error(error)) => {
                     warn!(%error, "a book is not copied");
+                    if matches!(error, Error::Replaced)
+                        && let Err(error) = copies.start_again(&book)
+                    {
+                        warn!(%error, "its first pages may be those of another file");
+                    }
                     if is_later {
                         copies.put_off(&book);
                         put_off = Some(book);

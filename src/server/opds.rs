@@ -27,7 +27,6 @@ use super::{
     ANSWER_WITHIN, Account, Error, Found, Kind, LARGEST_ANSWER, MOST_REDIRECTS, Result, agent,
     answered, bytes,
 };
-use crate::archive::Archive;
 use crate::naming::Name;
 use crate::notes::Notes;
 use crate::shelf::{
@@ -585,9 +584,10 @@ impl Shelf for Opds {
             (Some(stream), _) => Ok(Pages {
                 sizes: vec![None; stream.count],
                 flow: None,
+                version: None,
             }),
             (None, Some(url)) => {
-                let pages = self.files.with(book, self.ask(url), Archive::outline)?;
+                let pages = self.files.pages(book, self.ask(url))?;
                 lock(&self.lengths).insert(book.to_owned(), pages.sizes.len());
                 Ok(pages)
             }
@@ -606,9 +606,7 @@ impl Shelf for Opds {
                 });
                 Ok(self.client.bytes(&url.ok_or(Error::Unknown)?)?)
             }
-            (None, Some(url)) => self
-                .files
-                .with(book, self.ask(url), |archive| archive.page(index)),
+            (None, Some(url)) => self.files.page(book, self.ask(url), index),
             (None, None) => Err(shelf::Error::Gone),
         }
     }

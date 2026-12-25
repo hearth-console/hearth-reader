@@ -351,6 +351,21 @@ impl Copies {
         is_wanted
     }
 
+    /// Starts to copy a book, or goes on when it is still the same one: pages of
+    /// two files do not go together.
+    pub fn begin(&self, book: &str, pages: &Pages) -> Result<()> {
+        let kept = self.kept();
+        if Self::is_wanted(&kept, book) {
+            let place = self.place(book);
+            let before = files::read(&place.join(PAGES)).ok().flatten();
+            if before.as_ref() != Some(pages) {
+                remove(&place)?;
+                files::keep(&place.join(PAGES), pages)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Keeps a page, unless the book is not wanted any more.
     pub fn put_page(&self, book: &str, index: usize, picture: &[u8]) -> Result<()> {
         // Held so that a book that is removed does not come back.
@@ -375,20 +390,12 @@ impl Copies {
     }
 
     /// All the pages are there.
-    pub fn finish(&self, series: &str, book: &str, pages: &Pages) -> Result<()> {
+    pub fn finish(&self, series: &str, book: &str, pages: usize) -> Result<()> {
         self.end(series, book, |it| {
-            files::keep(&self.place(book).join(PAGES), pages)?;
-            it.pages = pages.sizes.len();
+            it.pages = pages;
             it.stage = Stage::Whole;
             Ok(())
         })
-    }
-
-    /// Forgets the pages that are there of a book that is being copied.
-    pub fn start_again(&self, book: &str) -> Result<()> {
-        // Held so that no page is written meanwhile.
-        let _kept = self.change()?;
-        Ok(remove(&self.place(book))?)
     }
 
     pub fn fail(&self, series: &str, book: &str) -> Result<()> {

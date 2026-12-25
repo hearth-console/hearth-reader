@@ -340,6 +340,7 @@ impl Shelf for Komga {
         Ok(Pages {
             sizes: pages.into_iter().map(size).collect(),
             flow: None,
+            version: None,
         })
     }
 

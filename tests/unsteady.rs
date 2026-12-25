@@ -177,7 +177,11 @@ struct Owing {
 
 impl Owing {
     fn new() -> io::Result<Self> {
-        let state = tempfile::tempdir()?;
+        Self::on(tempfile::tempdir()?)
+    }
+
+    /// As when the application starts, with what it left there.
+    fn on(state: tempfile::TempDir) -> io::Result<Self> {
         let places = Notes::open(state.path().join("places.json"))?;
         let drives = Arc::new(Drives::new(DRIVES, places));
         Ok(Self {
@@ -594,6 +598,12 @@ fn part(file: &[u8], start: usize, end: usize, tag: &str) -> Answer {
 
 #[test]
 fn a_file_that_is_replaced_is_copied_from_its_start() -> TestResult {
+    copy_while_replaced(false)?;
+    copy_while_replaced(true)
+}
+
+/// The copy may end in the meantime, and only go on once the file is another.
+fn copy_while_replaced(is_cut: bool) -> TestResult {
     let long = |name: &str| picture(&name.repeat(3 << 19));
     let book = |names: [&str; 3]| -> io::Result<Vec<u8>> {
         let mut pictures = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
@@ -614,14 +624,13 @@ fn a_file_that_is_replaced_is_copied_from_its_start() -> TestResult {
             return closed_catalogue(asked);
         }
         let Some((start, end)) = bounds(asked) else {
-            return plain(500, "");
+            return (200, "ETag: \"new\"".to_owned(), new.clone());
         };
-        // The server gives less at once than it is asked for, and overlooks that
-        // the file is asked for as it was.
+        // The server gives less at once than it is asked for.
         let end = end.min(start + (1 << 19) - 1);
         // By then, the first page is there.
-        if (2 << 20..3 << 20).contains(&start) {
-            is_new.store(true, Ordering::Relaxed);
+        if (2 << 20..3 << 20).contains(&start) && !is_new.swap(true, Ordering::Relaxed) && is_cut {
+            return plain(AWAY, "");
         }
         if is_new.load(Ordering::Relaxed) {
             part(&new, start, end, "new")
@@ -630,7 +639,8 @@ fn a_file_that_is_replaced_is_copied_from_its_start() -> TestResult {
         }
     })?;
     let owing = Owing::new()?;
-    let id = owing.shelves.link(&sign_in(server)?)?;
+    let account = sign_in(server)?;
+    let id = owing.shelves.link(&account)?;
     let (shelf, copies) = (owing.shelves.of(id)?, owing.shelves.copies(id));
     let copies = copies.ok_or("no copies")?;
     let library = shelf.libraries()?.remove(0);
@@ -641,8 +651,12 @@ fn a_file_that_is_replaced_is_copied_from_its_start() -> TestResult {
     copy_until(&owing.shelves, &copies, |it| {
         is_replaced.load(Ordering::Relaxed) && it.states()[&book] == Copy::Waiting
     })?;
-    assert!(!copies.has_page(&book.id, 0));
-    // Another copier does not wait to try again.
+    assert_eq!(copies.page(&book.id, 0), Some(long("1")));
+    // It does not wait to go on when it starts again.
+    let owing = Owing::on(owing.state)?;
+    let id = owing.shelves.link(&account)?;
+    let copies = owing.shelves.copies(id).ok_or("no copies")?;
+    let book = Key { shelf: id, ..book };
     copy_until(&owing.shelves, &copies, |it| {
         it.states()[&book] == Copy::Whole
     })?;
@@ -650,6 +664,39 @@ fn a_file_that_is_replaced_is_copied_from_its_start() -> TestResult {
         assert_eq!(copies.page(&book.id, index), Some(long(name)));
     }
     Ok(())
+}
+
+#[test]
+fn a_file_is_read_whatever_the_server_says_of_its_version() -> TestResult {
+    let pages = |tags: fn(usize) -> String| -> TestResult {
+        let count = Cell::new(0);
+        let (server, _asked) = serve_asked(move |asked| {
+            let (status, header, file) = closed_catalogue(asked);
+            count.set(count.get() + 1);
+            match bounds(asked) {
+                // By a few bytes at once.
+                Some((start, _)) if start < file.len() => {
+                    let (status, header, body) = part(&file, start, start + 99, "");
+                    let range = header.lines().last().unwrap_or_default();
+                    (status, format!("{}{range}", tags(count.get())), body)
+                }
+                _ => (status, header, file),
+            }
+        })?;
+        let state = tempfile::tempdir()?;
+        let shelf = server::open(&sign_in(server)?, 1, &state.path().join("read.json"))?;
+        let library = shelf.libraries()?.remove(0);
+        let book = shelf.latest(Some(&library))?.series.remove(0).key.id;
+        shelf.hold(&book);
+        if shelf.pages(&book).is_err() {
+            assert_eq!(shelf.pages(&book)?.sizes.len(), 2);
+        }
+        assert_eq!(shelf.page(&book, 1)?, picture("2.png"));
+        Ok(())
+    };
+    pages(|_| String::new())?;
+    pages(|_| "ETag: \"same\"\r\n".to_owned())?;
+    pages(|count| format!("ETag: \"{count}\"\r\n"))
 }
 
 #[test]

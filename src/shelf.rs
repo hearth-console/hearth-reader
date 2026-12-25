@@ -187,6 +187,9 @@ pub struct Pages {
     pub sizes: Vec<Option<Size>>,
     /// What the book itself tells, where the series does not.
     pub flow: Option<Flow>,
+    /// What tells its file from another that may take its place, where the
+    /// server says so.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

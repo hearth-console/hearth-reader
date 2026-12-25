@@ -767,6 +767,7 @@ mod tests {
         let pages = Pages {
             sizes: vec![Some(size); count],
             flow: None,
+            version: None,
         };
         let mut reading = Reading::new(book, pages, flow, Habit::default(), true, TELEVISION);
         reading.take_wishes();

@@ -92,9 +92,11 @@ impl From<rar_reader::Error> for Error {
     fn from(error: rar_reader::Error) -> Self {
         match error {
             rar_reader::Error::Io(error) => Self::File(error),
-            rar_reader::Error::Unsupported(_) | rar_reader::Error::Limit(_) => {
-                Self::Unsupported(error.to_string())
-            }
+            // A book in several files is of a kind that is not read either.
+            rar_reader::Error::Unsupported(_)
+            | rar_reader::Error::Limit(_)
+            | rar_reader::Error::MissingVolume(_)
+            | rar_reader::Error::NotFirstVolume => Self::Unsupported(error.to_string()),
             error => Self::Damaged(error.to_string()),
         }
     }
@@ -191,13 +193,14 @@ impl Archive {
     }
 
     fn new(inside: Inside, mut pages: Vec<String>) -> Self {
+        // Names that only differ by a zero or a capital always come the same way.
+        pages.sort_by(|a, b| naming::order(a, b).then_with(|| a.cmp(b)));
         let is_about = |name: &&String| {
             let last = name.rsplit('/').next();
             last.is_some_and(|last| last.eq_ignore_ascii_case(ABOUT))
         };
         let about = pages.iter().find(is_about).cloned();
         pages.retain(|name| is_picture(Path::new(name)) && !name.split('/').any(is_hidden));
-        pages.sort_by(|a, b| naming::order(a, b));
         Self {
             inside,
             pages,
@@ -222,6 +225,7 @@ impl Archive {
         Ok(Pages {
             sizes: vec![None; self.pages.len()],
             flow: self.about()?.flow,
+            version: None,
         })
     }
 
@@ -362,6 +366,18 @@ mod tests {
         assert_eq!(about(xml), expected);
         assert_eq!(about(b"<ComicInfo><Summary>Cut"), About::default());
         assert_eq!(about(b"\xff\xfe"), About::default());
+    }
+
+    #[test]
+    fn pages_that_go_by_the_same_number_keep_their_order() -> Result<()> {
+        let names = ["01.png", "1.png", "A1.png", "a1.png"];
+        let mut files = names.map(str::to_owned).to_vec();
+        for _ in 0..names.len() {
+            files.rotate_left(1);
+            let inside = Inside::Directory(PathBuf::new());
+            assert_eq!(Archive::new(inside, files.clone()).pages, names);
+        }
+        Ok(())
     }
 
     const STORED: u8 = 0x30;

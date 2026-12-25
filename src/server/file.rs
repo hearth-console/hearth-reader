@@ -3,7 +3,7 @@
 //! the server gives a file by pieces. A RAR has no such list: the start of each
 //! of its files is fetched, which is most of it when they are small.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use ureq::Body;
 use ureq::http::Response;
-use ureq::http::header::{CONTENT_RANGE, ETAG, HeaderName, IF_RANGE, LAST_MODIFIED, RANGE};
+use ureq::http::header::{CONTENT_RANGE, ETAG, HeaderName, LAST_MODIFIED, RANGE};
 
 use super::{ANSWER_WITHIN, Error, Result, bytes};
 use crate::archive::Archive;
 use crate::files;
-use crate::shelf;
+use crate::shelf::{self, Pages};
 
 /// The largest file of a book, in bytes.
 const LARGEST: u64 = 4 << 30;
@@ -32,7 +32,14 @@ pub type Ask =
     Box<dyn Fn(Duration, &[(HeaderName, String)]) -> Result<Response<Body>> + Send + Sync>;
 
 /// The files of the books that are held, by their ids.
-pub struct Files(Mutex<Option<HashMap<String, Arc<Held>>>>);
+pub struct Files {
+    /// `None` once nothing is held any more.
+    held: Mutex<Option<HashMap<String, Arc<Held>>>>,
+    /// The books whose file was replaced while it was read. They are fetched at
+    /// once from then on: some servers give the same file another version each
+    /// time.
+    replaced: Mutex<HashSet<String>>,
+}
 
 #[derive(Default)]
 struct Held {
@@ -52,17 +59,20 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Files {
     pub fn new() -> Self {
-        Self(Mutex::new(Some(HashMap::new())))
+        Self {
+            held: Mutex::new(Some(HashMap::new())),
+            replaced: Mutex::default(),
+        }
     }
 
     pub fn hold(&self, book: &str) {
-        if let Some(files) = &mut *lock(&self.0) {
+        if let Some(files) = &mut *lock(&self.held) {
             files.entry(book.to_owned()).or_default();
         }
     }
 
     pub fn close(&self, book: &str) {
-        if let Some(files) = &mut *lock(&self.0)
+        if let Some(files) = &mut *lock(&self.held)
             && let Some(held) = files.remove(book)
         {
             held.is_given_up.store(true, Ordering::Relaxed);
@@ -71,41 +81,75 @@ impl Files {
 
     /// Nothing is held any more, nor will be.
     pub fn retire(&self) {
-        for held in lock(&self.0).take().into_iter().flatten() {
+        for held in lock(&self.held).take().into_iter().flatten() {
             held.1.is_given_up.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Does something with a book that is held.
-    pub fn with<T>(
+    /// What a book shows before its first picture is read.
+    pub fn pages(&self, book: &str, ask: Ask) -> shelf::Result<Pages> {
+        self.with(book, ask, |archive, version| {
+            Ok(Pages {
+                version: version.cloned(),
+                ..archive.outline()?
+            })
+        })
+    }
+
+    /// The file of the picture of a page.
+    pub fn page(&self, book: &str, ask: Ask, index: usize) -> shelf::Result<Vec<u8>> {
+        self.with(book, ask, |archive, _| archive.page(index))
+    }
+
+    /// Does something with a book that is held, and remembers when its file is
+    /// replaced.
+    fn with<T>(
         &self,
         book: &str,
         ask: Ask,
-        act: impl FnOnce(&mut Archive) -> shelf::Result<T>,
+        act: impl FnOnce(&mut Archive, Option<&String>) -> shelf::Result<T>,
     ) -> shelf::Result<T> {
-        let held = {
-            let files = lock(&self.0);
-            let held = files.as_ref().and_then(|files| files.get(book));
-            Arc::clone(held.ok_or(shelf::Error::Unwanted)?)
-        };
+        let is_whole = lock(&self.replaced).contains(book);
+        let done = self.held(book)?.with(ask, is_whole, act);
+        if matches!(done, Err(shelf::Error::Replaced)) {
+            lock(&self.replaced).insert(book.to_owned());
+        }
+        done
+    }
+
+    fn held(&self, book: &str) -> shelf::Result<Arc<Held>> {
+        let files = lock(&self.held);
+        let held = files.as_ref().and_then(|files| files.get(book));
+        held.map(Arc::clone).ok_or(shelf::Error::Unwanted)
+    }
+}
+
+impl Held {
+    fn with<T>(
+        &self,
+        ask: Ask,
+        is_whole: bool,
+        act: impl FnOnce(&mut Archive, Option<&String>) -> shelf::Result<T>,
+    ) -> shelf::Result<T> {
         // The others that ask for it wait.
-        let mut opened = lock(&held.book);
+        let mut opened = lock(&self.book);
         let Opened { file, archive } = &mut *opened;
         let file = match file {
             Some(file) => Arc::clone(file),
             None => {
-                let remote = Remote::open(ask, Arc::clone(&held.is_given_up))?;
+                let remote = Remote::open(ask, Arc::clone(&self.is_given_up), is_whole)?;
                 Arc::clone(file.insert(Arc::new(remote)))
             }
         };
         let done = match archive {
-            Some(archive) => act(archive),
+            Some(archive) => act(archive, file.version.as_ref()),
             None => {
                 let reader = Reader {
                     file: Arc::clone(&file),
                     position: 0,
                 };
-                Archive::of(reader).and_then(|opened| act(archive.insert(opened)))
+                Archive::of(reader)
+                    .and_then(|opened| act(archive.insert(opened), file.version.as_ref()))
             }
         };
         // What the archive makes of a piece that did not come says less.
@@ -143,36 +187,41 @@ struct Piece {
 }
 
 /// The bytes from `start` to the end of the piece that they are in. `None` when
-/// the server only gives the whole, or has another file now.
-fn piece(ask: &Ask, start: u64, version: Option<&String>) -> Result<Option<Piece>> {
+/// the server only gives the whole.
+fn piece(ask: &Ask, start: u64) -> Result<Option<Piece>> {
     let most = PIECE - start % PIECE;
-    let mut headers = vec![(RANGE, format!("bytes={start}-{}", start + most - 1))];
-    headers.extend(version.map(|version| (IF_RANGE, version.clone())));
-    let answer = ask(ANSWER_WITHIN, &headers)?;
+    let range = (RANGE, format!("bytes={start}-{}", start + most - 1));
+    let answer = ask(ANSWER_WITHIN, &[range])?;
     if answer.status() != 206 {
         return Ok(None);
     }
-    let header = |name| Some(answer.headers().get(name)?.to_str().ok()?.to_owned());
-    let length = header(CONTENT_RANGE).and_then(|range| {
+    let length = header(&answer, CONTENT_RANGE).and_then(|range| {
         let (place, length) = range.strip_prefix("bytes ")?.split_once('/')?;
         let is_asked = place.split_once('-')?.0.parse() == Ok(start);
         is_asked.then(|| length.parse().ok())?
     });
-    // Only a strong one tells one file from another.
-    let version = header(ETAG).filter(|tag| !tag.starts_with("W/"));
-    let version = version.or_else(|| header(LAST_MODIFIED));
     let Some(length) = length else {
         return Ok(None);
     };
     Ok(Some(Piece {
+        version: version(&answer),
         bytes: bytes(answer, most)?,
         length,
-        version,
     }))
 }
 
+fn header(answer: &Response<Body>, name: HeaderName) -> Option<String> {
+    Some(answer.headers().get(name)?.to_str().ok()?.to_owned())
+}
+
+/// What tells a file from the one that may take its place.
+fn version(answer: &Response<Body>) -> Option<String> {
+    header(answer, ETAG).or_else(|| header(answer, LAST_MODIFIED))
+}
+
 impl Remote {
-    fn open(ask: Ask, is_given_up: Arc<AtomicBool>) -> shelf::Result<Self> {
+    /// By pieces, unless the whole is wanted at once.
+    fn open(ask: Ask, is_given_up: Arc<AtomicBool>, is_whole: bool) -> shelf::Result<Self> {
         let directory = files::cache().ok_or(io::Error::from(io::ErrorKind::NotFound))?;
         std::fs::create_dir_all(&directory)?;
         let mut remote = Self {
@@ -184,7 +233,12 @@ impl Remote {
             pieces: Mutex::default(),
             failure: Mutex::default(),
         };
-        match piece(&remote.ask, 0, None)? {
+        let first = if is_whole {
+            None
+        } else {
+            piece(&remote.ask, 0)?
+        };
+        match first {
             Some(first) => {
                 if first.length > LARGEST {
                     return Err(io::Error::from(io::ErrorKind::FileTooLarge).into());
@@ -207,6 +261,7 @@ impl Remote {
 
     fn fetch_whole(&mut self, directory: &Path) -> shelf::Result<()> {
         let mut answer = (self.ask)(WHOLE_WITHIN, &[])?;
+        self.version = version(&answer);
         let length = answer.body().content_length().unwrap_or_default();
         files::make_sure_of_room(directory, length)?;
         let body = answer.body_mut().with_config().limit(LARGEST);
@@ -227,8 +282,14 @@ impl Remote {
 
     fn ask(&self, start: u64) -> shelf::Result<Piece> {
         self.make_sure_it_is_awaited()?;
-        let piece = piece(&self.ask, start, self.version.as_ref())?;
-        piece.ok_or(shelf::Error::Replaced)
+        match piece(&self.ask, start) {
+            // The file ends before that now.
+            Ok(None) | Err(Error::Failed(ureq::Error::StatusCode(416))) => {
+                Err(shelf::Error::Replaced)
+            }
+            Ok(Some(piece)) => Ok(piece),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Writes a piece where it belongs, from its first bytes to its last.
@@ -236,8 +297,8 @@ impl Remote {
         let mut at = index as u64 * PIECE;
         let end = self.length.min(at + PIECE);
         loop {
-            // A server may overlook that it is asked for the same file.
-            if part.length != self.length || part.version != self.version {
+            if part.length != self.length || part.version.is_some() && part.version != self.version
+            {
                 return Err(shelf::Error::Replaced);
             }
             self.here.write_all_at(&part.bytes, at)?;

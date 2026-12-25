@@ -119,11 +119,6 @@ impl Work {
                 }
                 Err(Stop::Error(error)) => {
                     warn!(%error, "a book is not copied");
-                    if matches!(error, Error::Replaced)
-                        && let Err(error) = copies.start_again(&book)
-                    {
-                        warn!(%error, "its first pages may be those of another file");
-                    }
                     if is_later {
                         copies.put_off(&book);
                         put_off = Some(book);
@@ -155,6 +150,8 @@ impl Work {
         if !copies.reach(book, 0) {
             return Err(Stop::Unwanted);
         }
+        let pages = pages(server, book)?;
+        copies.begin(book, &pages)?;
         for cover in [
             Cover::Series(series.to_owned()),
             Cover::Book(book.to_owned()),
@@ -169,7 +166,6 @@ impl Work {
                 }
             }
         }
-        let pages = pages(server, book)?;
         let mut told: Option<Instant> = None;
         for index in 0..pages.sizes.len() {
             if !copies.reach(book, index) {
@@ -186,7 +182,7 @@ impl Work {
                 copies.put_page(book, index, &page)?;
             }
         }
-        Ok(copies.finish(series, book, &pages)?)
+        Ok(copies.finish(series, book, pages.sizes.len())?)
     }
 }
 
